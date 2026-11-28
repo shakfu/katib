@@ -56,4 +56,12 @@ Run the window with the sample text, then with a real note. For each, note pass 
 
 8. `frame` and `worst` in the status bar on a 32 KiB note while typing.
 
+9. Double-click a word in a formatted block: that word is selected, though the block turns raw and its text moves.
+
+10. Alt-left and alt-right (ctrl off macOS) across a link and a heading marker stop at word starts and ends.
+
+11. Find a word inside bold text and inside a link label: each match is highlighted, Enter scrolls to the next, Escape leaves the caret on it.
+
+12. Page up and page down on a note longer than the window, then on its first and last page.
+
 Known gaps, outside the three questions: no caret blink, and a raw block draws without syntax colouring. Undo and scrolling to the caret were added after the spike; saving is the app's (`crates/katib/src/pane.rs`).

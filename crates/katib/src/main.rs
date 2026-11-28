@@ -4,13 +4,16 @@ mod agent;
 mod app;
 mod complete;
 mod pane;
+mod vaults;
+
+use std::borrow::Cow;
 
 use std::{env, ffi::OsString, path::PathBuf, process};
 
 use gpui_kit::*;
 use katib_core::{Index, Vault, github};
 
-const USAGE: &str = "usage: katib <vault directory>
+const USAGE: &str = "usage: katib [vault directory]
        katib export [--wiki] <vault directory> <destination>
        katib mcp <vault directory>
        katib lsp [vault directory]";
@@ -26,39 +29,85 @@ fn main() {
     if matches!(args.len(), 1 | 2) && args[0] == "lsp" {
         lsp(args.get(1));
     }
-    let [root] = args.as_slice() else {
-        fail(USAGE);
+    let named = match args.as_slice() {
+        [] => None,
+        [root] => Some(PathBuf::from(root)),
+        _ => fail(USAGE),
     };
-    let root = PathBuf::from(root);
-    let vault = Vault::open(&root).unwrap_or_else(|e| fail(e));
-    let index = Index::open(&vault).unwrap_or_else(|e| fail(e));
-    application().with_assets(assets::Assets).run(move |cx| {
+    application().with_assets(AppAssets).run(move |cx| {
         init(cx);
         katib_editor::init(cx);
         app::bind_keys(cx);
         app::set_menus(cx);
-        let window_bounds = Some(WindowBounds::centered(None, size(px(1100.), px(760.)), cx));
-        // The window draws its title bar, holding the toolbar (and, off
-        // macOS, the menus). On Linux that needs client-side decorations, or
-        // the compositor adds a title bar of its own.
-        let options = WindowOptions {
-            window_bounds,
-            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
-            ..component::TitleBar::window_options()
-        };
-        open_window(options, cx, |window, cx| {
-            cx.new(|cx| app::Katib::new(vault, index, window, cx))
-        })
-        .expect("open the window");
-        // katib has one window; closing it ends the app. The window saves on close.
+        // Closing the last window ends the app. Each window saves on close.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
+        // A vault named on the command line must open; the remembered one may have gone bad.
+        match named {
+            Some(root) => vaults::open(&root, cx).unwrap_or_else(|e| fail(e)),
+            None => match vaults::last().map(|root| vaults::open(&root, cx)) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => {
+                    eprintln!("katib: the last vault: {e}");
+                    pick_first(cx);
+                }
+                None => pick_first(cx),
+            },
+        }
         cx.activate(true);
     });
+}
+
+// Icons beyond gpui-kit's default set, which lacks these. Only those named are embedded.
+assets::icon_assets!(
+    ExtraIcons,
+    [
+        FilePlus,
+        FolderPlus,
+        ArrowUpDown,
+        LocateFixed,
+        ChevronsDownUp
+    ]
+);
+
+/// gpui-kit's assets, and the extra icons.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+/// With no vault to open, ask for one; quit if none is chosen.
+fn pick_first(cx: &mut App) {
+    let picked = vaults::pick(cx);
+    cx.spawn(async move |cx| {
+        let opened = match picked.await {
+            Some(root) => cx.update(|cx| vaults::open(&root, cx)),
+            None => Err(format!("no vault chosen\n{USAGE}")),
+        };
+        if let Err(e) = opened {
+            eprintln!("katib: {e}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
 
 /// `katib mcp <vault>`: the agent's vault tools for an outside agent, over stdio.
@@ -107,4 +156,27 @@ fn export(args: &[OsString]) -> ! {
 fn fail(e: impl std::fmt::Display) -> ! {
     eprintln!("katib: {e}");
     process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppAssets;
+    use gpui_kit::{AssetSource as _, assets::IconName};
+
+    #[test]
+    fn the_sidebar_icons_load() {
+        use IconName::*;
+        // A missing icon draws as nothing, so a button would show blank.
+        for icon in [
+            FilePlus,
+            FolderPlus,
+            ArrowUpDown,
+            LocateFixed,
+            ChevronsDownUp,
+            Bot,
+        ] {
+            let bytes = AppAssets.load(icon.path().as_ref()).unwrap();
+            assert!(bytes.is_some_and(|b| !b.is_empty()), "{icon:?}");
+        }
+    }
 }

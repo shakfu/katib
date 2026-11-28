@@ -1,6 +1,6 @@
 # katib design
 
-Status: proposal, 2026-11-24. Nothing is built yet.
+Status: proposed 2026-11-24; built through 0.2.0. "As built" notes mark where the code departs from the plan.
 
 katib is a desktop notes app with wiki links. One user keeps one vault on several machines, and katib keeps the copies in sync through git. gwiki (`~/projects/personal/gwiki`) is the feature reference, not a constraint.
 
@@ -70,9 +70,11 @@ A cargo workspace. Dependencies point downward only; `katib-core` has no GPUI de
 |-|-|
 | `katib-core` | vault discovery, note parsing, link resolution, the index, guarded writes, moves that rewrite links |
 | `katib-sync` | the git sync state machine (section 5) |
-| `katib-store` | the `ObjectStore` trait and its backends (section 6) |
+| `katib-store` | not built: the `ObjectStore` trait for the `store` backend (section 6). `git` and `lfs` live in `katib_core::attach` |
 | `katib-editor` | the live preview editor element (section 4) |
-| `katib` | the gpui-kit app: windows, tree, palette, backlinks, settings |
+| `katib-lsp` | `katib lsp`, a language server over `katib-core` |
+| `katib-agent` | the built-in agent, the MCP server and the ACP client (section 8.1) |
+| `katib` | the gpui-kit app: windows, tree, palette, backlinks, settings, the agent panel |
 
 Chosen libraries, each with the alternative it beat:
 
@@ -271,7 +273,7 @@ Built from gpui-kit 0.11.0 components:
 
 - `Toolbar`: sidebar, palette, new note, the daily-note `Calendar` in a `Popover`, mode, settings, and a `DropdownMenu` of note commands.
 
-- A `Tree` of the vault, with a context menu per note and folder.
+- A `Tree` of the vault, with a context menu per note and folder, and one on its empty space for a new note or folder. Buttons over it: new note, new folder, sort order, auto-reveal, collapse all. Sorting by modified time rebuilds the tree after each index sync, since a save moves its note. Auto-reveal acts once per note opened, so it does not fight the user scrolling the tree.
 
 - `TabBar`: one tab per open note. Opening a note shows its tab if it has one, else replaces the active tab's note; "new tab" (cmd-t, or the tree menu) opens beside it. Each tab autosaves on its own; sync waits until every tab is saved.
 
@@ -287,11 +289,11 @@ Built from gpui-kit 0.11.0 components:
 
 - Tags: front matter `tags`, as `[a, b]`, `a, b` or a `- a` list; inline `#tag` is not read, as in gwiki, since it collides with headings and issue numbers. Tags match ignoring case. The palette lists tags for `#` and the notes tagged for `#name`; "Edit tags..." rewrites the field as a flow list; the status bar shows the note's tags.
 
-- Front matter is read and written by `katib_core::front`, which handles top-level `key: value` lines only and leaves other lines as they are. The index schema is version 2: `tags` and `items` tables, and task fields on `notes`.
+- Front matter is read and written by `katib_core::front`, which handles top-level `key: value` lines only and leaves other lines as they are. Index schema 2 added the `tags` and `items` tables and task fields on `notes`.
 
 - Overview: the first tab, fixed, shown when no note tab is selected. Its sections: Latest (notes by file time, with the last commit's author from one `git log -n500` over the vault, or "not committed"), Tasks, and Stats (note count, broken links, most-linked notes, orphans, dead ends, tags). A link to itself does not count. Stats resolve every link, so they are computed when the overview opens, on Refresh, and after an index sync while it shows. A note opened from the overview gets a new tab.
 
-- Search ranks a match in the title (weight 10) above one in a heading or tag (5) above body text (1), as separate FTS5 columns (index schema 3).
+- Search ranks a match in the title (weight 10) above one in a heading or tag (5) above body text (1), as separate FTS5 columns (added in index schema 3).
 
 - `Command` as the palette: open a note, search, create, or run a command. A command row shows its key binding.
 
@@ -306,6 +308,22 @@ Built from gpui-kit 0.11.0 components:
 - A menu bar whose items dispatch the same actions as the keys: native on macOS, which keeps the system's menu search, shortcut rebinding and accessibility; on Windows and Linux an `AppMenuBar` at the start of the title bar. The title bar's close button saves first, as the OS close does.
 
 Daily notes are `<journal folder>/<YYYY-MM-DD>.md`, `journal/` by default; cmd-shift-d opens today's.
+
+### 8.1 Agents
+
+- The agent panel sits right of the note. Its agent is built in or outside, chosen in Settings.
+
+- The built-in agent runs `minima-core`'s loop on its own thread. Its tools are `list`, `read`, `search`, `backlinks`, `write`, `edit`, `move` and `delete`, over `katib-core`. Replacing or deleting a note needs a read of its current text, the guard a save uses.
+
+- An outside agent runs over ACP in the vault folder. katib answers its file requests inside the vault only and offers it `katib mcp`. Its own tools can reach outside the vault; the panel says so.
+
+- `katib mcp` serves the same tools to agents outside the window. It writes files but does not commit; the window's sync does.
+
+- "Ask agent about selection" quotes the selection into the input, headed by note id and line numbers, and leaves sending to the user. Over sending it as the prompt: a quote alone asks nothing. Raw mode keeps gpui-kit's right-click menu, which can only be replaced whole, so there the command is a key and a menu item.
+
+- Each prompt starts with the open note's id and file, so "this note" resolves. The transcript shows the prompt as typed. A queued prompt keeps the note open when it was typed.
+
+- Provider, model, base URL and keys are machine-local (section 2): keys must not be committed, and each machine has its own. Over vault config, which would sync them.
 
 ## 9. Testing
 
@@ -327,6 +345,6 @@ Daily notes are `<journal folder>/<YYYY-MM-DD>.md`, `journal/` by default; cmd-s
 
 - **Commit interval.** 30 s idle is a guess. Too short makes noise; too long widens the window for conflicts.
 
-- **One vault or several** open at once.
+- **One vault or several** open at once. As built: one window, one vault; "Open Vault..." replaces the window. The last vault is kept in `dirs::config_dir()/katib/last-vault`.
 
 - **Encryption of the remote.** Out of scope now. If needed, `git-crypt` or an encrypted object store, not katib code.

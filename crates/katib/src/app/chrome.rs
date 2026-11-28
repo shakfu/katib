@@ -37,6 +37,26 @@ impl Katib {
         cx.notify();
     }
 
+    /// Quote the open note's selection into the agent's input, opening the panel if need be.
+    pub(super) fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane().cloned() else {
+            return;
+        };
+        let (id, text, range) = {
+            let p = pane.read(cx);
+            (p.entry.id.clone(), p.text(cx), p.selection(cx))
+        };
+        if range.is_empty() {
+            return window.push_notification(Notification::info("Select text to ask about"), cx);
+        }
+        if !self.agent_open {
+            self.toggle_agent(window, cx);
+        }
+        let quote = crate::agent::quote(&id, &text, range);
+        self.agent
+            .update(cx, |a, cx| a.add_to_input(&quote, window, cx));
+    }
+
     /// Two toolbars with `title` between them, for the title bar.
     fn toolbar(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let note_open = !self.tabs.is_empty();
@@ -80,28 +100,11 @@ impl Katib {
                             .on_click(cx.listener(|this, _, w, cx| this.go(false, w, cx))),
                     ),
             )
-            .child(
-                ToolbarGroup::new("notes")
-                    .label("Notes")
-                    .child(
-                        button("new-note", IconName::Plus, "New note").on_click(cx.listener(
-                            |this, _, w, cx| this.prompt_name(manage::Naming::Create, w, cx),
-                        )),
-                    )
-                    .child(
-                        Button::new("new-folder")
-                            .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::FolderPlus))
-                            .tooltip("New folder")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.prompt_name(manage::Naming::CreateFolder, w, cx)
-                            })),
-                    )
-                    .child(
-                        button("tasks", IconName::CircleCheck, "Tasks")
-                            .on_click(cx.listener(|this, _, w, cx| this.open_tasks(w, cx))),
-                    ),
-            )
+            .child(ToolbarGroup::new("notes").label("Notes").child(
+                button("new-note", IconName::Plus, "New note").on_click(
+                    cx.listener(|this, _, w, cx| this.prompt_name(manage::Naming::Create, w, cx)),
+                ),
+            ))
             .content(self.calendar_button(cx));
         let title = div()
             .flex_1()
@@ -145,7 +148,7 @@ impl Katib {
                     .ghost()
                     .small()
                     .icon(IconName::Ellipsis)
-                    .tooltip("More")
+                    .tooltip("Note actions")
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         menu.action_context(focus.clone())
                             .menu_with_icon_and_disabled(
@@ -167,6 +170,19 @@ impl Katib {
                                 !note_open,
                             )
                             .menu_with_icon_and_disabled(
+                                "Edit tags...",
+                                IconName::Star,
+                                Box::new(EditTags),
+                                !note_open,
+                            )
+                            .menu_with_icon_and_disabled(
+                                "Ask agent about selection",
+                                IconName::Bot,
+                                Box::new(AskAgent),
+                                !note_open,
+                            )
+                            .separator()
+                            .menu_with_icon_and_disabled(
                                 "Export note...",
                                 IconName::ExternalLink,
                                 Box::new(ExportNote),
@@ -178,23 +194,6 @@ impl Katib {
                                 Box::new(RunAndExportNote),
                                 !note_open,
                             )
-                            .separator()
-                            .menu_with_icon(
-                                "Remove unused attachments...",
-                                IconName::Delete,
-                                Box::new(PruneAttachments),
-                            )
-                            .menu_with_icon(
-                                "Export vault for GitHub...",
-                                IconName::ExternalLink,
-                                Box::new(ExportForGithub),
-                            )
-                            .menu_with_icon(
-                                "Export vault as GitHub wiki...",
-                                IconName::ExternalLink,
-                                Box::new(ExportGithubWiki),
-                            )
-                            .menu_with_icon("Sync now", IconName::RefreshCw, Box::new(SyncNow))
                     }),
             );
         h_flex()
@@ -264,7 +263,7 @@ impl Katib {
                 .collect(),
         );
         let menu_pages = pages.clone();
-        tree(&self.tree, move |ix, entry, selected, _, _| {
+        let tree = tree(&self.tree, move |ix, entry, selected, _, _| {
             let item = entry.item();
             // A folder holding only its page has no children, but is still a folder.
             let folder = item.id.starts_with("dir:");
@@ -298,7 +297,11 @@ impl Katib {
         })
         .text_sm()
         .p_1()
-        .h_full()
+        .h_full();
+        v_flex()
+            .size_full()
+            .child(self.sidebar_buttons(cx))
+            .child(self.sidebar_space(tree.into_any_element(), cx))
     }
 
     /// The active note, its backlinks below it.
@@ -369,7 +372,7 @@ impl Katib {
         }
     }
 
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sync = self.sync_status(cx);
         let theme = cx.theme();
         let mut bar = StatusBar::new();
@@ -392,10 +395,27 @@ impl Katib {
                     .when_some(tags, |b, tags| b.left(tags))
                     .right(format!("{} words", p.words(cx)));
             }
-            None => bar = bar.left("Overview. cmd-p: open, search or create a note"),
+            None => {
+                // The bound key, as the palette shows it: cmd-p on macOS, ctrl-p elsewhere.
+                let key = Kbd::binding_for_action(&OpenPalette, Some(CONTEXT), window);
+                bar = bar.left(
+                    h_flex()
+                        .gap_1()
+                        .child("Overview.")
+                        .children(key)
+                        .child("open, search or create a note"),
+                )
+            }
         }
         let export = self.export_status(cx);
+        // Search, backlinks and the tree are stale while the index fails.
+        let index_error = self.index_error.clone().map(|e| {
+            div()
+                .text_color(cx.theme().danger)
+                .child(format!("index error: {e}"))
+        });
         bar.when(self.syncing, |b| b.right("indexing"))
+            .when_some(index_error, |b, e| b.right(e))
             .when_some(export, |b, e| b.right(e))
             .right(sync)
     }
@@ -463,6 +483,6 @@ impl Render for Katib {
         self.on_actions(root, cx)
             .child(title_bar)
             .child(div().flex_1().min_h_0().child(body))
-            .child(self.status_bar(cx))
+            .child(self.status_bar(window, cx))
     }
 }

@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_outside_agent_and_its_command_round_trip() {
-        let dir = Scratch::new("katib-agent-outside");
+        let dir = Scratch::new("katib-agent-outside-memory");
         let root = PathBuf::from(dir.file(""));
         let mut memory = Memory::load(Some(&root));
         assert_eq!(memory.outside(), None);

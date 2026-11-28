@@ -20,6 +20,12 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 - **Export for GitHub.** `katib export <vault> <dest>`, or "Export vault for GitHub...", writes a copy of the vault with wiki links as relative markdown links, which GitHub's file view renders. `--wiki`, or "Export vault as GitHub wiki...", writes it for a GitHub wiki instead: notes at the top level under unique page names, since wiki page URLs ignore folders. A vault with no root README gets a generated `Home` page that lists every note. Front matter, which a wiki shows as text, is dropped; its `title` becomes the heading. Links that match no single note are left as text and listed. The destination must be empty, or a git work tree with nothing uncommitted, whose files are replaced; so a wiki clone can be exported into, then committed. Rules: [docs/dev/github-export.md](docs/dev/github-export.md).
 
+- **Open a vault without a path.** `katib` alone opens the last vault this machine used, or asks for a folder; "Open Vault..." in the File menu switches to another. The last vault is kept in the machine's config folder, not the vault, since a path from one machine means nothing on another.
+
+- **Agent panel.** cmd-shift-a opens a conversation beside the note with katib's built-in agent, which reads, searches and edits the vault through the same tools as `katib mcp`. Each prompt carries the open note's id, so "this note" needs no naming. "Ask agent about selection" (cmd-shift-l, or right-click in live mode) quotes the selection into the input, headed by its note and line numbers, for you to add the question. Provider, model and keys are kept per machine, not in the vault, since keys must not be committed.
+
+- **Outside agents over ACP.** Settings, Agent runs Claude Code, Gemini CLI, minima or a custom command in the panel instead, over the Agent Client Protocol. katib answers its file requests inside the vault only and offers it `katib mcp`; the agent's own tools can still reach outside the vault.
+
 - **MCP server.** `katib mcp <vault>` serves the vault over the Model Context Protocol's stdio transport, for agents outside katib: list, read, search, backlinks, write, edit, move and delete. Replacing or deleting a note requires reading it first and fails if it changed since, so an agent never overwrites an edit it has not seen. Moves exclude a sync cycle across processes through a lock file in `.katib/cache/`, so a commit never holds half a move. The server does not commit; the window's sync does.
 
 - **LSP server.** `katib lsp [vault]` gives other editors wiki link completion, go to definition, broken links as diagnostics, and rename as a move that rewrites every link to the note. Rename sends the edits and the file rename for the editor to apply, rather than writing files under its open buffers. It is refused while a note it would rewrite has unsaved changes, since its edits are computed from the files.
@@ -29,6 +35,12 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 - **Tabs.** One tab per open note, each with its own autosave and back/forward history (ctrl-- and ctrl-shift-- on macOS, alt-left and alt-right elsewhere). The first tab is a fixed overview.
 
 - **Overview.** Recent changes with the last commit's author, tasks, and link stats: most-linked notes, orphans, dead ends, tags, and the broken link count.
+
+- **Sidebar buttons.** Over the note tree: new note, new folder, sort order (title A to Z or Z to A, modified new to old or old to new; folders stay first, by name), auto-reveal of the open note, and collapse all. Right-click the sidebar's empty space for a new note or folder. The sort order and auto-reveal last until the window closes.
+
+- **Live mode editing keys.** Word move, select and delete (alt on macOS, ctrl elsewhere), document start and end, shift to select to line start or end, double-click for a word and triple-click for a line, page up and page down. Enter in a list item starts the next one, counting numbers up and unticking a task box; Enter in an empty item ends the list. Not inside a code fence.
+
+- **Find in live mode.** cmd-f (ctrl-f) opens a find bar over the note, ignoring case. Enter and shift-Enter step through the matches; Escape returns to the text at the selected one. Raw mode keeps gpui-kit's own find panel on the same key.
 
 - **Link completion.** Typing after `[[` offers notes by title or path, in both live and raw mode.
 
@@ -51,6 +63,12 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 - `.katib/config.toml` is read in one place, `katib_core::config`. An unknown backend value is reported, not guessed at.
 
 ### Fixed
+
+- The overview's status bar named cmd-p on every platform; it now shows the bound key, ctrl-p off macOS.
+
+- Settings said every setting syncs with the vault. Agent settings stay on the machine, and the Agent page now says so.
+
+- An index that could not be read or updated was reported only on stderr, so search and backlinks went stale without notice. The status bar now shows the error until an index sync succeeds.
 
 - A push rejected on every cycle made sync retry about twice a second, with no limit. That happens when fetch and push reach different remotes, for example with a `pushurl` set. Sync now retries a rejected push at once up to 3 times in a row, then backs off as it does offline, and the status bar says so.
 

@@ -83,6 +83,10 @@ impl NotePane {
             let mut editor = LiveEditor::new(text.clone(), window, cx);
             editor.set_note(vault.root().to_owned(), entry.id.clone(), cx);
             editor.set_completer(crate::complete::completer(index.clone()));
+            editor.set_menu_actions(vec![(
+                "Ask agent about selection".into(),
+                Box::new(crate::app::AskAgent),
+            )]);
             editor
         });
         let raw = cx.new(|cx| {
@@ -158,6 +162,14 @@ impl NotePane {
         match self.mode {
             Mode::Live => self.live.read(cx).text().split_whitespace().count(),
             Mode::Raw => self.raw.read(cx).value().split_whitespace().count(),
+        }
+    }
+
+    /// The selected byte range; empty at the caret.
+    pub fn selection(&self, cx: &App) -> std::ops::Range<usize> {
+        match self.mode {
+            Mode::Live => self.live.read(cx).selection(),
+            Mode::Raw => self.raw.read(cx).selected_range(),
         }
     }
 

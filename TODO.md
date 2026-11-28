@@ -17,6 +17,6 @@
 
 ### Agent Subsystem
 
-- [ ] Select text -> righ-click -> send as prompt to current agent / model
+- [x] Select text -> righ-click -> send as prompt to current agent / model
 
 ## Low

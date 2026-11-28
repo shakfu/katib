@@ -403,25 +403,25 @@ fn pages(this: &Entity<Katib>, handle: AnyWindowHandle, model: ModelField) -> Ve
 
     let agent = agent_page(this, handle, model);
 
-    let about =
-        SettingPage::new("About")
-            .icon(IconName::Info)
-            .resettable(false)
-            .group(SettingGroup::new().item(SettingItem::render({
-                let this = this.clone();
-                move |_, _, cx| {
-                    let k = this.read(cx);
-                    v_flex()
-                        .gap_1()
-                        .text_sm()
-                        .child(format!("katib {}", env!("CARGO_PKG_VERSION")))
-                        .child(format!("Vault: {}", k.vault.root().display()))
-                        .child(format!("{} notes", k.notes.len()))
-                        .child(div().text_color(cx.theme().muted_foreground).child(
-                            "Settings are kept in .katib/config.toml and sync with the vault.",
-                        ))
-                }
-            })));
+    let about = SettingPage::new("About")
+        .icon(IconName::Info)
+        .resettable(false)
+        .group(SettingGroup::new().item(SettingItem::render({
+            let this = this.clone();
+            move |_, _, cx| {
+                let k = this.read(cx);
+                v_flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(format!("katib {}", env!("CARGO_PKG_VERSION")))
+                    .child(format!("Vault: {}", k.vault.root().display()))
+                    .child(format!("{} notes", k.notes.len()))
+                    .child(div().text_color(cx.theme().muted_foreground).child(
+                        "Sync, Attachments and Daily notes are kept in .katib/config.toml \
+                             and sync with the vault. Agent settings stay on this machine.",
+                    ))
+            }
+        })));
     vec![sync, attachments, daily, agent, about]
 }
 
@@ -564,7 +564,8 @@ fn agent_page(this: &Entity<Katib>, handle: AnyWindowHandle, field: ModelField) 
             .title("Agent")
             .item(SettingItem::new("Agent", agent).description(
                 "Built-in runs katib's own agent on the provider below. An outside agent runs its \
-             own command over ACP, with its own sign-in, model and tools.",
+             own command over ACP, with its own sign-in, model and tools. Kept on this \
+             machine, not in the vault.",
             ));
     if field == ModelField::Outside {
         let note = {

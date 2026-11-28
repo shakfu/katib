@@ -69,7 +69,9 @@ pub struct AgentPanel {
     running: Option<Cancel>,
     /// Prompts typed while one runs, sent in order once it answers. Shown below the transcript
     /// rather than in it, so they do not interleave with the answer still streaming.
-    queued: Vec<String>,
+    queued: Vec<(String, Option<String>)>,
+    /// The note in the window's active tab, sent with each prompt.
+    open_note: Option<String>,
     /// For putting queued prompts back in the input from an event.
     window: AnyWindowHandle,
     rows: Vec<Row>,
@@ -108,6 +110,7 @@ impl AgentPanel {
             memory: Memory::load(machine::config_dir().as_deref()),
             running: None,
             queued: Vec::new(),
+            open_note: None,
             window: window.window_handle(),
             rows: Vec::new(),
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
@@ -129,6 +132,25 @@ impl AgentPanel {
             self.start(cx);
         }
         self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// The note the window shows, or `None` for the overview.
+    pub fn set_open_note(&mut self, id: Option<String>) {
+        self.open_note = id;
+    }
+
+    /// Append `text` to the input, after a blank line, and focus it to type the question.
+    pub fn add_to_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.input.read(cx).value().trim_end().to_owned();
+        let value = if current.is_empty() {
+            text.to_owned()
+        } else {
+            format!("{current}\n\n{text}")
+        };
+        self.input.update(cx, |s, cx| {
+            s.set_value(value, window, cx);
+            s.focus(window, cx);
+        });
     }
 
     pub fn memory(&self) -> &Memory {
@@ -291,18 +313,20 @@ impl AgentPanel {
         if text.is_empty() || !matches!(self.status, Status::Ready { .. }) {
             return;
         }
+        // The note open when the prompt was typed, even if it waits in the queue.
+        let note = self.open_note.clone();
         if self.running.is_some() {
-            self.queued.push(text);
+            self.queued.push((text, note));
         } else {
-            self.send(text, cx);
+            self.send(text, note, cx);
         }
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send(&mut self, text: String, note: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
-        self.running = Some(session.prompt(text.clone()));
+        self.running = Some(session.prompt(with_open_note(&text, note.as_deref())));
         self.push(Row::User(text), cx);
     }
 
@@ -312,7 +336,10 @@ impl AgentPanel {
         if self.queued.is_empty() {
             return;
         }
-        let mut parts = std::mem::take(&mut self.queued);
+        let mut parts: Vec<String> = std::mem::take(&mut self.queued)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
         let input = self.input.clone();
         let current = input.read(cx).value().trim().to_owned();
         if !current.is_empty() {
@@ -485,8 +512,8 @@ impl AgentPanel {
                 if !go_on {
                     self.unqueue(cx);
                 } else if !self.queued.is_empty() {
-                    let next = self.queued.remove(0);
-                    self.send(next, cx);
+                    let (next, note) = self.queued.remove(0);
+                    self.send(next, note, cx);
                 }
             }
         }
@@ -648,6 +675,32 @@ impl AgentPanel {
     }
 }
 
+/// `range` of note `id`'s `text` as a markdown quote, headed by where it is: the note and its
+/// 1-based lines, so the agent can find and edit it.
+pub fn quote(id: &str, text: &str, range: std::ops::Range<usize>) -> String {
+    let line = |at: usize| text[..at].matches('\n').count() + 1;
+    let picked = text[range.clone()].trim_end_matches('\n');
+    let (first, last) = (line(range.start), line(range.start + picked.len()));
+    let lines = if first == last {
+        format!("line {first}")
+    } else {
+        format!("lines {first}-{last}")
+    };
+    let body: Vec<String> = picked
+        .lines()
+        .map(|l| format!("> {l}").trim_end().to_owned())
+        .collect();
+    format!("From `{id}`, {lines}:\n\n{}\n\n", body.join("\n"))
+}
+
+/// `text` as sent to the agent: led by the open note's id, which the transcript does not show.
+fn with_open_note(text: &str, note: Option<&str>) -> String {
+    match note {
+        Some(id) => format!("[The open note is `{id}`, the file `{id}.md`.]\n\n{text}"),
+        None => text.to_owned(),
+    }
+}
+
 /// For an outside agent that could not start.
 const OUTSIDE_HINT: &str = "Check the agent's command in Settings, Agent. An agent that needs a \
     sign-in, such as Claude Code, needs it done once in a terminal.";
@@ -728,7 +781,7 @@ impl Render for AgentPanel {
                 .gap_1()
                 .border_t_1()
                 .border_color(theme.border)
-                .children(self.queued.iter().enumerate().map(|(ix, text)| {
+                .children(self.queued.iter().enumerate().map(|(ix, (text, _))| {
                     h_flex()
                         .gap_1()
                         .text_xs()
@@ -795,5 +848,30 @@ impl Render for AgentPanel {
                             .child(self.status_line()),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{quote, with_open_note};
+
+    #[test]
+    fn a_selection_is_quoted_with_its_note_and_lines() {
+        let text = "# T\n\none\n\ntwo\nthree\n";
+        assert_eq!(quote("a/b", text, 5..8), "From `a/b`, line 3:\n\n> one\n\n");
+        // A trailing newline does not reach the next line; a blank line stays quoted.
+        assert_eq!(
+            quote("a/b", text, 5..20),
+            "From `a/b`, lines 3-6:\n\n> one\n>\n> two\n> three\n\n"
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_led_by_the_open_note() {
+        assert_eq!(
+            with_open_note("Summarize it.", Some("projects/katib")),
+            "[The open note is `projects/katib`, the file `projects/katib.md`.]\n\nSummarize it."
+        );
+        assert_eq!(with_open_note("Hi.", None), "Hi.");
     }
 }

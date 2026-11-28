@@ -10,7 +10,14 @@ use std::{
 
 use gpui_kit::{
     base::text::editor_host::{FlowPosition, LeafGeometry, RenderContext, collect_leaf_geometry},
-    component::{ActiveTheme as _, v_flex},
+    component::{
+        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Escape, Input, InputEvent, InputState},
+        menu::ContextMenuExt as _,
+        v_flex,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -39,6 +46,23 @@ actions!(
         SelectDown,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordBack,
+        DeleteWordForward,
+        DocStart,
+        DocEnd,
+        SelectDocStart,
+        SelectDocEnd,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        OpenFind,
         Enter,
         SelectAll,
         Copy,
@@ -62,6 +86,15 @@ struct Completion {
     selected: usize,
 }
 
+/// The open find bar.
+struct Find {
+    input: Entity<InputState>,
+    matches: Vec<Range<usize>>,
+    /// The match selected in the text.
+    current: Option<usize>,
+    _events: Subscription,
+}
+
 /// What the editor reports to its owner.
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
@@ -80,29 +113,57 @@ const UNDO_PAUSE: Duration = Duration::from_secs(1);
 
 /// Bind the editor's keys. Call once, after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    let c = Some(CONTEXT);
+    // Each platform's own text keys: alt moves by word on macOS, ctrl elsewhere.
     #[cfg(target_os = "macos")]
-    let [line_start, line_end, all, copy, cut, paste, undo, redo] = [
-        "cmd-left",
-        "cmd-right",
-        "cmd-a",
-        "cmd-c",
-        "cmd-x",
-        "cmd-v",
-        "cmd-z",
-        "cmd-shift-z",
+    let platform = [
+        KeyBinding::new("cmd-left", Home, c),
+        KeyBinding::new("cmd-right", End, c),
+        KeyBinding::new("cmd-shift-left", SelectHome, c),
+        KeyBinding::new("cmd-shift-right", SelectEnd, c),
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+        KeyBinding::new("alt-shift-right", SelectWordRight, c),
+        KeyBinding::new("alt-backspace", DeleteWordBack, c),
+        KeyBinding::new("alt-delete", DeleteWordForward, c),
+        KeyBinding::new("cmd-up", DocStart, c),
+        KeyBinding::new("cmd-down", DocEnd, c),
+        KeyBinding::new("cmd-shift-up", SelectDocStart, c),
+        KeyBinding::new("cmd-shift-down", SelectDocEnd, c),
+        KeyBinding::new("cmd-f", OpenFind, c),
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-x", Cut, c),
+        KeyBinding::new("cmd-v", Paste, c),
+        KeyBinding::new("cmd-z", Undo, c),
+        KeyBinding::new("cmd-shift-z", Redo, c),
     ];
     #[cfg(not(target_os = "macos"))]
-    let [line_start, line_end, all, copy, cut, paste, undo, redo] = [
-        "home",
-        "end",
-        "ctrl-a",
-        "ctrl-c",
-        "ctrl-x",
-        "ctrl-v",
-        "ctrl-z",
-        "ctrl-shift-z",
+    let platform = [
+        KeyBinding::new("home", Home, c),
+        KeyBinding::new("end", End, c),
+        KeyBinding::new("shift-home", SelectHome, c),
+        KeyBinding::new("shift-end", SelectEnd, c),
+        KeyBinding::new("ctrl-left", WordLeft, c),
+        KeyBinding::new("ctrl-right", WordRight, c),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+        KeyBinding::new("ctrl-backspace", DeleteWordBack, c),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, c),
+        KeyBinding::new("ctrl-home", DocStart, c),
+        KeyBinding::new("ctrl-end", DocEnd, c),
+        KeyBinding::new("ctrl-shift-home", SelectDocStart, c),
+        KeyBinding::new("ctrl-shift-end", SelectDocEnd, c),
+        KeyBinding::new("ctrl-f", OpenFind, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("ctrl-c", Copy, c),
+        KeyBinding::new("ctrl-x", Cut, c),
+        KeyBinding::new("ctrl-v", Paste, c),
+        KeyBinding::new("ctrl-z", Undo, c),
+        KeyBinding::new("ctrl-shift-z", Redo, c),
     ];
-    let c = Some(CONTEXT);
+    cx.bind_keys(platform);
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("delete", Delete, c),
@@ -114,17 +175,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("shift-up", SelectUp, c),
         KeyBinding::new("shift-down", SelectDown, c),
-        KeyBinding::new(line_start, Home, c),
-        KeyBinding::new(line_end, End, c),
         KeyBinding::new("enter", Enter, c),
-        KeyBinding::new(all, SelectAll, c),
-        KeyBinding::new(copy, Copy, c),
-        KeyBinding::new(cut, Cut, c),
-        KeyBinding::new(paste, Paste, c),
-        KeyBinding::new(undo, Undo, c),
-        KeyBinding::new(redo, Redo, c),
         KeyBinding::new("tab", AcceptCompletion, c),
         KeyBinding::new("escape", Dismiss, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("shift-pageup", SelectPageUp, c),
+        KeyBinding::new("shift-pagedown", SelectPageDown, c),
     ]);
 }
 
@@ -145,6 +202,9 @@ pub struct LiveEditor {
     /// The x a vertical move aims for, kept across consecutive vertical moves.
     goal_x: Option<Pixels>,
     selecting: bool,
+    /// Where the last single click landed. A double-click selects the word there: the first
+    /// click may have turned its block raw, moving the text under the pointer.
+    click_at: Option<usize>,
     context: RenderContext,
     timing: Timing,
     scroll: ScrollHandle,
@@ -153,6 +213,9 @@ pub struct LiveEditor {
     last_edit: Option<Instant>,
     completer: Option<Completer>,
     completion: Option<Completion>,
+    find: Option<Find>,
+    /// The owner's commands, after cut, copy and paste in the right-click menu.
+    menu_actions: Rc<Vec<(SharedString, Box<dyn Action>)>>,
     /// The caret from the last prepaint, in window coordinates; anchors the menu.
     caret: Option<Bounds<Pixels>>,
     _subscriptions: Vec<Subscription>,
@@ -177,6 +240,7 @@ impl LiveEditor {
             geometry: HashMap::new(),
             goal_x: None,
             selecting: false,
+            click_at: None,
             // Clicking a link in the editor places the caret; it does not open the link.
             context: RenderContext::from_app(cx).on_link_click(|_, _, _, _| {}),
             timing: Timing::default(),
@@ -185,6 +249,8 @@ impl LiveEditor {
             last_edit: None,
             completer: None,
             completion: None,
+            find: None,
+            menu_actions: Rc::default(),
             caret: None,
         }
     }
@@ -309,6 +375,17 @@ impl LiveEditor {
         self.doc.text()
     }
 
+    /// The selected byte range; empty at the caret.
+    pub fn selection(&self) -> Range<usize> {
+        self.doc.selection()
+    }
+
+    /// Add the owner's commands to the right-click menu. They are dispatched from the editor,
+    /// so the owner's handlers above it receive them.
+    pub fn set_menu_actions(&mut self, actions: Vec<(SharedString, Box<dyn Action>)>) {
+        self.menu_actions = Rc::new(actions);
+    }
+
     /// The caret's byte offset.
     pub fn head(&self) -> usize {
         self.doc.head()
@@ -383,6 +460,10 @@ impl LiveEditor {
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.matches = self.doc.find(&find.input.read(cx).value());
+            find.current = find.current.filter(|&ix| ix < find.matches.len());
+        }
         self.goal_x = None;
         self.autoscroll = true;
         window.notify_text_input_changed(&self.focus);
@@ -418,6 +499,172 @@ impl LiveEditor {
             (true, false) => sel.end,
             (false, false) => sel.start,
         };
+        self.moved(to, extend, window, cx);
+    }
+
+    /// Move to `to`, a line or word or document position; vertical moves forget their x.
+    fn jump(&mut self, to: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        self.moved(to, extend, window, cx);
+    }
+
+    fn select_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc.select(range, false);
+        self.doc.seal();
+        if self.completion.is_some() {
+            self.update_completion();
+        }
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
+    /// Open the find bar, or focus it if open. A one-line selection is the first query.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let sel = self.doc.selection();
+            let initial = &self.doc.text()[sel];
+            let initial = if initial.contains('\n') { "" } else { initial }.to_owned();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Find in note")
+                    .default_value(initial)
+            });
+            let events = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+                InputEvent::Change => this.search(cx),
+                InputEvent::PressEnter { shift, .. } => this.step(if *shift { -1 } else { 1 }, cx),
+                _ => {}
+            });
+            self.find = Some(Find {
+                input,
+                matches: Vec::new(),
+                current: None,
+                _events: events,
+            });
+            self.search(cx);
+        }
+        if let Some(find) = &self.find {
+            find.input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Close the find bar and edit at the match it selected.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Match the query again, and select the first match from the selection on.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        find.matches = self.doc.find(&find.input.read(cx).value());
+        let from = self.doc.selection().start;
+        find.current = (!find.matches.is_empty()).then(|| {
+            find.matches
+                .iter()
+                .position(|m| m.start >= from)
+                .unwrap_or(0)
+        });
+        self.reveal(cx);
+    }
+
+    /// Select the match `delta` after the current one, wrapping round.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        let n = find.matches.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let ix = find
+            .current
+            .map_or(0, |ix| (ix as isize + delta).rem_euclid(n) as usize);
+        find.current = Some(ix);
+        self.reveal(cx);
+    }
+
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(range) = self
+            .find
+            .as_ref()
+            .and_then(|f| f.matches.get(f.current?).cloned())
+        else {
+            return cx.notify();
+        };
+        self.doc.select(range, false);
+        self.doc.seal();
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let find = self.find.as_ref()?;
+        let theme = cx.theme();
+        let count = match (find.current, find.matches.len()) {
+            _ if find.input.read(cx).value().is_empty() => String::new(),
+            (_, 0) => "No matches".into(),
+            (Some(ix), n) => format!("{} of {n}", ix + 1),
+            (None, n) => format!("{n} matches"),
+        };
+        let none = find.matches.is_empty();
+        Some(
+            h_flex()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.border)
+                // The input passes on an Escape it has no use for.
+                .on_action(cx.listener(|this, _: &Escape, w, cx| this.close_find(w, cx)))
+                .child(div().w(px(240.)).child(Input::new(&find.input).small()))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(count),
+                )
+                .child(
+                    Button::new("find-prev")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ChevronUp)
+                        .tooltip("Previous match (shift-Enter)")
+                        .disabled(none)
+                        .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+                )
+                .child(
+                    Button::new("find-next")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ChevronDown)
+                        .tooltip("Next match (Enter)")
+                        .disabled(none)
+                        .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+                )
+                .child(
+                    Button::new("find-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Close (Escape)")
+                        .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Move a viewport's height, at the kept goal x; from the first or last page, to the end.
+    fn page(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.doc.head();
+        let end = if down { self.doc.text().len() } else { 0 };
+        let to = self.caret.and_then(|caret| {
+            let x = *self.goal_x.get_or_insert(caret.left());
+            let h = self.scroll.bounds().size.height;
+            let mid = caret.top() + caret.size.height / 2.;
+            self.source_at(point(x, if down { mid + h } else { mid - h }))
+        });
+        let to = to.filter(|&to| to != head).unwrap_or(end);
         self.moved(to, extend, window, cx);
     }
 
@@ -528,6 +775,15 @@ impl LiveEditor {
                         .map(|r| (r, theme.selection)),
                 );
             }
+            // Every match but the selected one, which the selection paints.
+            if let Some(find) = &self.find {
+                for (ix, m) in find.matches.iter().enumerate() {
+                    if Some(ix) != find.current {
+                        let color = theme.warning.opacity(0.3);
+                        ranges.extend(leaf.leaf_ranges(m).into_iter().map(|r| (r, color)));
+                    }
+                }
+            }
             if let Some(m) = &marked {
                 ranges.extend(leaf.leaf_ranges(m).into_iter().map(|r| (r, theme.accent)));
             }
@@ -591,10 +847,24 @@ impl LiveEditor {
             cx.emit(EditorEvent::OpenLink(link));
             return;
         }
-        self.selecting = true;
-        if let Some(offset) = self.source_at(e.position) {
-            self.goal_x = None;
-            self.moved(offset, e.modifiers.shift, window, cx);
+        let Some(offset) = self.source_at(e.position) else {
+            return;
+        };
+        match e.click_count {
+            0 | 1 => {
+                self.selecting = true;
+                self.click_at = Some(offset);
+                self.jump(offset, e.modifiers.shift, window, cx);
+            }
+            n => {
+                let at = self.click_at.unwrap_or(offset);
+                let range = if n == 2 {
+                    self.doc.word_at(at)
+                } else {
+                    self.doc.line_start(at)..self.doc.line_end(at)
+                };
+                self.select_range(range, window, cx);
+            }
         }
     }
 
@@ -647,161 +917,229 @@ impl Render for LiveEditor {
             .collect();
         let decorations = self.decorations(cx);
         let menu = self.completion_menu(cx);
+        let find_bar = self.find_bar(cx);
+        let (focus, actions) = (self.focus.clone(), self.menu_actions.clone());
+        let has_selection = !self.doc.selection().is_empty();
         let theme = cx.theme();
 
-        v_flex().size_full().bg(theme.background).child(
-            div()
-                .id("katib-editor")
-                .key_context(CONTEXT)
-                .track_focus(&self.focus)
-                .cursor(CursorStyle::IBeam)
-                .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .on_action(
-                    cx.listener(|this, _: &Backspace, w, cx| this.edit(Document::backspace, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &Delete, w, cx| this.edit(Document::delete, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &Enter, w, cx| match &this.completion {
-                        Some(c) => this.accept_completion(c.selected, w, cx),
-                        None => this.edit(|d| d.replace(None, "\n"), w, cx),
-                    }),
-                )
-                .on_action(cx.listener(
-                    |this, _: &AcceptCompletion, w, cx| match &this.completion {
-                        Some(c) => this.accept_completion(c.selected, w, cx),
-                        None => cx.propagate(),
-                    },
-                ))
-                .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                    if this.completion.take().is_some() {
-                        cx.notify();
-                    } else {
-                        cx.propagate();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Undo, w, cx| {
-                    if this.doc.undo() {
-                        this.changed(w, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Redo, w, cx| {
-                    if this.doc.redo() {
-                        this.changed(w, cx);
-                    }
-                }))
-                .on_action(
-                    cx.listener(|this, _: &Left, w, cx| this.horizontal(false, false, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &Right, w, cx| this.horizontal(true, false, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &SelectLeft, w, cx| this.horizontal(false, true, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &SelectRight, w, cx| this.horizontal(true, true, w, cx)),
-                )
-                .on_action(cx.listener(|this, _: &Up, w, cx| {
-                    if !this.select_completion(-1, cx) {
-                        this.vertical(false, false, w, cx)
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Down, w, cx| {
-                    if !this.select_completion(1, cx) {
-                        this.vertical(true, false, w, cx)
-                    }
-                }))
-                .on_action(
-                    cx.listener(|this, _: &SelectUp, w, cx| this.vertical(false, true, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &SelectDown, w, cx| this.vertical(true, true, w, cx)),
-                )
-                .on_action(cx.listener(|this, _: &Home, w, cx| {
-                    let to = this.doc.line_start(this.doc.head());
-                    this.goal_x = None;
-                    this.moved(to, false, w, cx);
-                }))
-                .on_action(cx.listener(|this, _: &End, w, cx| {
-                    let to = this.doc.line_end(this.doc.head());
-                    this.goal_x = None;
-                    this.moved(to, false, w, cx);
-                }))
-                .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
-                    this.doc.select(0..this.doc.text().len(), false);
-                    w.notify_text_selection_changed(&this.focus);
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                    let sel = this.doc.selection();
-                    if !sel.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            this.doc.text()[sel].to_owned(),
-                        ));
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Cut, w, cx| {
-                    let sel = this.doc.selection();
-                    if !sel.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            this.doc.text()[sel.clone()].to_owned(),
-                        ));
-                        this.doc.seal();
-                        this.edit(|d| d.replace(Some(sel), ""), w, cx);
-                        this.doc.seal();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Paste, w, cx| {
-                    let Some(item) = cx.read_from_clipboard() else {
-                        return;
-                    };
-                    // Files and images become attachments; the owner stores them.
-                    for entry in item.entries() {
-                        match entry {
-                            ClipboardEntry::ExternalPaths(paths) => {
-                                cx.emit(EditorEvent::PasteFiles(paths.paths().to_vec()));
-                                return;
-                            }
-                            ClipboardEntry::Image(image) => {
-                                cx.emit(EditorEvent::PasteImage(
-                                    image.bytes.clone(),
-                                    extension(image.format),
-                                ));
-                                return;
-                            }
-                            ClipboardEntry::String(_) => {}
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .children(find_bar)
+            .child(
+                div()
+                    .id("katib-editor")
+                    .key_context(CONTEXT)
+                    .track_focus(&self.focus)
+                    .cursor(CursorStyle::IBeam)
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_action(cx.listener(|this, _: &Backspace, w, cx| {
+                        this.edit(Document::backspace, w, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &Delete, w, cx| this.edit(Document::delete, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &Enter, w, cx| match &this.completion {
+                            Some(c) => this.accept_completion(c.selected, w, cx),
+                            None => this.edit(Document::enter, w, cx),
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &AcceptCompletion, w, cx| {
+                        match &this.completion {
+                            Some(c) => this.accept_completion(c.selected, w, cx),
+                            None => cx.propagate(),
                         }
-                    }
-                    if let Some(text) = item.text() {
-                        this.insert(&text, w, cx);
-                    }
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                .on_mouse_move(cx.listener(Self::on_mouse_move))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.selecting = false),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.selecting = false),
-                )
-                .child(EditorElement {
-                    editor: cx.entity(),
-                    decorations,
-                    child: v_flex()
-                        .w_full()
-                        .px_8()
-                        .py_6()
-                        .children(segments)
-                        .into_any_element(),
-                })
-                .children(menu),
-        )
+                    }))
+                    .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                        if this.completion.take().is_some() {
+                            cx.notify();
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Undo, w, cx| {
+                        if this.doc.undo() {
+                            this.changed(w, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Redo, w, cx| {
+                        if this.doc.redo() {
+                            this.changed(w, cx);
+                        }
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &Left, w, cx| this.horizontal(false, false, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &Right, w, cx| this.horizontal(true, false, w, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SelectLeft, w, cx| {
+                        this.horizontal(false, true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectRight, w, cx| {
+                        this.horizontal(true, true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &Up, w, cx| {
+                        if !this.select_completion(-1, cx) {
+                            this.vertical(false, false, w, cx)
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Down, w, cx| {
+                        if !this.select_completion(1, cx) {
+                            this.vertical(true, false, w, cx)
+                        }
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &SelectUp, w, cx| this.vertical(false, true, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &SelectDown, w, cx| this.vertical(true, true, w, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &Home, w, cx| {
+                        this.jump(this.doc.line_start(this.doc.head()), false, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &End, w, cx| {
+                        this.jump(this.doc.line_end(this.doc.head()), false, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectHome, w, cx| {
+                        this.jump(this.doc.line_start(this.doc.head()), true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectEnd, w, cx| {
+                        this.jump(this.doc.line_end(this.doc.head()), true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &WordLeft, w, cx| {
+                        this.jump(this.doc.prev_word(this.doc.head()), false, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &WordRight, w, cx| {
+                        this.jump(this.doc.next_word(this.doc.head()), false, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectWordLeft, w, cx| {
+                        this.jump(this.doc.prev_word(this.doc.head()), true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectWordRight, w, cx| {
+                        this.jump(this.doc.next_word(this.doc.head()), true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &DeleteWordBack, w, cx| {
+                        this.edit(Document::delete_word_back, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &DeleteWordForward, w, cx| {
+                        this.edit(Document::delete_word_forward, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &DocStart, w, cx| this.jump(0, false, w, cx)))
+                    .on_action(cx.listener(|this, _: &DocEnd, w, cx| {
+                        this.jump(this.doc.text().len(), false, w, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &SelectDocStart, w, cx| this.jump(0, true, w, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SelectDocEnd, w, cx| {
+                        this.jump(this.doc.text().len(), true, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenFind, w, cx| this.open_find(w, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &PageUp, w, cx| this.page(false, false, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &PageDown, w, cx| this.page(true, false, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &SelectPageUp, w, cx| this.page(false, true, w, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &SelectPageDown, w, cx| this.page(true, true, w, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
+                        this.select_range(0..this.doc.text().len(), w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                        let sel = this.doc.selection();
+                        if !sel.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                this.doc.text()[sel].to_owned(),
+                            ));
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Cut, w, cx| {
+                        let sel = this.doc.selection();
+                        if !sel.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                this.doc.text()[sel.clone()].to_owned(),
+                            ));
+                            this.doc.seal();
+                            this.edit(|d| d.replace(Some(sel), ""), w, cx);
+                            this.doc.seal();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Paste, w, cx| {
+                        let Some(item) = cx.read_from_clipboard() else {
+                            return;
+                        };
+                        // Files and images become attachments; the owner stores them.
+                        for entry in item.entries() {
+                            match entry {
+                                ClipboardEntry::ExternalPaths(paths) => {
+                                    cx.emit(EditorEvent::PasteFiles(paths.paths().to_vec()));
+                                    return;
+                                }
+                                ClipboardEntry::Image(image) => {
+                                    cx.emit(EditorEvent::PasteImage(
+                                        image.bytes.clone(),
+                                        extension(image.format),
+                                    ));
+                                    return;
+                                }
+                                ClipboardEntry::String(_) => {}
+                            }
+                        }
+                        if let Some(text) = item.text() {
+                            this.insert(&text, w, cx);
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.selecting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.selecting = false),
+                    )
+                    .child(EditorElement {
+                        editor: cx.entity(),
+                        decorations,
+                        child: v_flex()
+                            .w_full()
+                            .px_8()
+                            .py_6()
+                            .children(segments)
+                            .into_any_element(),
+                    })
+                    .children(menu)
+                    // A right-click keeps the selection: only the left button moves the caret.
+                    .context_menu(move |menu, _, _| {
+                        let menu = menu
+                            .action_context(focus.clone())
+                            .menu_with_disabled("Cut", Box::new(Cut), !has_selection)
+                            .menu_with_disabled("Copy", Box::new(Copy), !has_selection)
+                            .menu("Paste", Box::new(Paste));
+                        let menu = if actions.is_empty() {
+                            menu
+                        } else {
+                            menu.separator()
+                        };
+                        actions.iter().fold(menu, |menu, (label, action)| {
+                            menu.menu_with_disabled(
+                                label.clone(),
+                                action.boxed_clone(),
+                                !has_selection,
+                            )
+                        })
+                    }),
+            )
     }
 }
 

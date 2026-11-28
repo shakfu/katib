@@ -40,6 +40,7 @@ mod links;
 mod manage;
 mod overview;
 mod settings;
+mod sidebar;
 mod sync;
 mod tabs;
 mod tasks;
@@ -80,6 +81,8 @@ actions!(
         BrowseTags,
         ShowOverview,
         ToggleAgent,
+        AskAgent,
+        OpenVault,
     ]
 );
 
@@ -111,6 +114,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("\\"), ToggleSidebar, c),
         KeyBinding::new(key!("shift-b"), ToggleBacklinks, c),
         KeyBinding::new(key!("shift-a"), ToggleAgent, c),
+        KeyBinding::new(key!("shift-l"), AskAgent, c),
         KeyBinding::new(key!("q"), Quit, None),
         // VS Code's keys: cmd-[ is outdent in the raw editor, alt-left a word move on macOS.
         #[cfg(target_os = "macos")]
@@ -139,6 +143,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("New Tab", NewTab),
         MenuItem::action("Today's Note", OpenToday),
         MenuItem::action("Open...", OpenPalette),
+        MenuItem::action("Open Vault...", OpenVault),
         MenuItem::separator(),
         MenuItem::action("Save", Save),
         MenuItem::action("Close Tab", CloseTab),
@@ -152,21 +157,27 @@ pub fn set_menus(cx: &mut App) {
     }
     let mut menus = vec![
         Menu::new("File").items(file),
+        // Note: the open note, as the toolbar's note menu. Vault: every note at once.
         Menu::new("Note").items([
             MenuItem::action("Attach File...", AttachFile),
             MenuItem::action("Rename or Move...", RenameNote),
             MenuItem::action("Delete...", DeleteNote),
+            MenuItem::action("Edit Tags...", EditTags),
+            MenuItem::action("Ask Agent About Selection", AskAgent),
+            MenuItem::separator(),
             MenuItem::action("Export...", ExportNote),
             MenuItem::action("Run and Export...", RunAndExportNote),
-            MenuItem::separator(),
-            MenuItem::action("Edit Tags...", EditTags),
+        ]),
+        Menu::new("Vault").items([
             MenuItem::action("Tasks...", OpenTasks),
             MenuItem::action("Tags...", BrowseTags),
             MenuItem::action("Broken Links...", BrokenLinks),
-            MenuItem::action("Remove Unused Attachments...", PruneAttachments),
             MenuItem::separator(),
-            MenuItem::action("Export Vault for GitHub...", ExportForGithub),
-            MenuItem::action("Export Vault as GitHub Wiki...", ExportGithubWiki),
+            MenuItem::action("Remove Unused Attachments...", PruneAttachments),
+            MenuItem::action("Export for GitHub...", ExportForGithub),
+            MenuItem::action("Export as GitHub Wiki...", ExportGithubWiki),
+            MenuItem::separator(),
+            MenuItem::action("Sync Now", SyncNow),
         ]),
         Menu::new("View").items([
             MenuItem::action("Overview", ShowOverview),
@@ -181,7 +192,6 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
         ]),
-        Menu::new("Sync").items([MenuItem::action("Sync Now", SyncNow)]),
     ];
     if NATIVE_MENUS {
         menus.insert(
@@ -208,6 +218,7 @@ fn commands(note_open: bool) -> Vec<(&'static str, IconName, Box<dyn Action>)> {
         ("New folder...", IconName::Folder, Box::new(NewFolder)),
         ("Today's note", IconName::Calendar, Box::new(OpenToday)),
         ("Settings...", IconName::Settings, Box::new(OpenSettings)),
+        ("Open vault...", IconName::FolderOpen, Box::new(OpenVault)),
         ("Sync now", IconName::RefreshCw, Box::new(SyncNow)),
         (
             "Toggle sidebar",
@@ -275,6 +286,11 @@ fn commands(note_open: bool) -> Vec<(&'static str, IconName, Box<dyn Action>)> {
             ("Save", IconName::Check, Box::new(Save)),
             ("Close tab", IconName::Close, Box::new(CloseTab)),
             ("Edit tags...", IconName::Star, Box::new(EditTags)),
+            (
+                "Ask agent about selection",
+                IconName::Bot,
+                Box::new(AskAgent),
+            ),
             ("Back", IconName::ArrowLeft, Box::new(GoBack)),
             ("Forward", IconName::ArrowRight, Box::new(GoForward)),
         ]);
@@ -313,6 +329,11 @@ pub struct Katib {
     tree: Entity<TreeState>,
     /// Open folders, by tree id; the tree forgets them when its items are replaced.
     expanded: HashSet<String>,
+    sort: sidebar::Sort,
+    /// Auto-reveal: the tree opens to the open note.
+    reveal: bool,
+    /// The tree row last revealed.
+    revealed: Option<SharedString>,
     tabs: Vec<tabs::Tab>,
     /// The tab shown; meaningless while `tabs` is empty.
     active: usize,
@@ -329,6 +350,8 @@ pub struct Katib {
     disk_changed: Arc<AtomicBool>,
     syncing: bool,
     resync: bool,
+    /// Why the index could not be read or brought up to date; cleared by the next sync that works.
+    index_error: Option<String>,
     sync: sync::SyncState,
     /// The open name dialog, if any.
     prompt: Option<manage::Prompt>,
@@ -422,6 +445,9 @@ impl Katib {
             pages: HashMap::new(),
             tree,
             expanded: HashSet::new(),
+            sort: sidebar::Sort::default(),
+            reveal: false,
+            revealed: None,
             tabs: Vec::new(),
             active: 0,
             backlinks: Vec::new(),
@@ -433,6 +459,7 @@ impl Katib {
             disk_changed,
             syncing: false,
             resync: false,
+            index_error: None,
             sync,
             prompt: None,
             backlinks_open: false,
@@ -466,18 +493,25 @@ impl Katib {
     /// Re-read the note list and the open note's backlinks from the index.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let index = self.index.borrow();
-        match index.notes() {
+        let rebuild = match index.notes() {
             Ok(notes) if notes != self.notes => {
                 // A folder that is gone must not come back expanded.
                 let dirs = folder_keys(&notes);
                 self.expanded.retain(|k| dirs.contains(k));
                 self.pages = folder_pages(&notes);
-                let items = build_tree(&notes, &self.pages, &self.expanded);
-                self.tree.update(cx, |t, cx| t.set_items(items, cx));
                 self.notes = notes;
+                true
             }
-            Ok(_) => {}
-            Err(e) => eprintln!("katib: {e}"),
+            // A save can move its note in an order by modified time.
+            Ok(_) => self.sort.by_modified(),
+            Err(e) => {
+                self.index_error = Some(e.to_string());
+                false
+            }
+        };
+        if rebuild {
+            let items = self.tree_items(&index);
+            self.tree.update(cx, |t, cx| t.set_items(items, cx));
         }
         let open = self.open_id(cx);
         self.backlinks = open
@@ -489,6 +523,8 @@ impl Katib {
             .and_then(|id| index.note_tags(id).ok())
             .unwrap_or_default();
         drop(index);
+        let note = open.clone();
+        self.agent.update(cx, |a, _| a.set_open_note(note));
         // A folder page has no row of its own; its folder's row stands for it.
         let item = open.map(|id| match page_folder(&id) {
             Some(dir) if self.pages.get(dir) == Some(&id) => {
@@ -498,6 +534,7 @@ impl Katib {
         });
         self.tree
             .update(cx, |t, cx| t.set_selected_item(item.as_ref(), cx));
+        self.reveal(item.as_ref(), cx);
         cx.notify();
     }
 
@@ -515,9 +552,7 @@ impl Katib {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.syncing = false;
-                if let Err(e) = result {
-                    eprintln!("katib: {e}");
-                }
+                this.index_error = result.err().map(|e| e.to_string());
                 this.refresh(cx);
                 if this.overview_shown() {
                     this.load_overview(cx);
@@ -551,6 +586,28 @@ impl Katib {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// Ask for another vault and show it in this window's place. The new window opens first, so a
+    /// vault that fails to open leaves this one as it was.
+    fn open_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = crate::vaults::pick(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(root) = picked.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if crate::vaults::same(&root, this.vault.root()) {
+                    return;
+                }
+                match crate::vaults::open(&root, cx) {
+                    Ok(()) => {
+                        this.close(cx);
+                        window.remove_window();
+                    }
+                    Err(e) => notify_error(window, cx, e),
+                }
+            });
         })
         .detach();
     }
@@ -916,6 +973,8 @@ impl Katib {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleAgent, w, cx| this.toggle_agent(w, cx)))
+            .on_action(cx.listener(|this, _: &AskAgent, w, cx| this.ask_agent(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenVault, w, cx| this.open_vault(w, cx)))
             .on_action(cx.listener(|this, _: &SyncNow, w, cx| this.sync_now(w, cx)))
             .on_action(cx.listener(|this, _: &AttachFile, w, cx| this.pick_attachments(w, cx)))
             .on_action(cx.listener(|this, _: &RenameNote, w, cx| {
@@ -1078,22 +1137,34 @@ fn folder_pages(notes: &[NoteRow]) -> HashMap<String, String> {
         .collect()
 }
 
-/// The vault as folders and notes. Folders come first, then notes by title.
-/// Keys carry a prefix, since `a.md` and the folder `a/` can both exist. A
-/// folder's page is left out: the folder's row opens it.
+/// The vault as folders and notes. Folders come first, by name, then notes in `sort` order;
+/// `modified` holds the times an order by modified time needs. Keys carry a prefix, since
+/// `a.md` and the folder `a/` can both exist. A folder's page is left out: the folder's row
+/// opens it.
 fn build_tree(
     notes: &[NoteRow],
     pages: &HashMap<String, String>,
     expanded: &HashSet<String>,
+    sort: sidebar::Sort,
+    modified: &HashMap<String, i64>,
 ) -> Vec<TreeItem> {
+    use sidebar::Sort;
     #[derive(Default)]
     struct Dir<'a> {
         dirs: BTreeMap<&'a str, Dir<'a>>,
         notes: Vec<&'a NoteRow>,
     }
-    fn items(dir: Dir, path: &str, expanded: &HashSet<String>) -> Vec<TreeItem> {
-        let mut out: Vec<TreeItem> = dir
-            .dirs
+    struct Order<'a> {
+        expanded: &'a HashSet<String>,
+        sort: Sort,
+        modified: &'a HashMap<String, i64>,
+    }
+    fn items(dir: Dir, path: &str, order: &Order) -> Vec<TreeItem> {
+        let mut dirs: Vec<_> = dir.dirs.into_iter().collect();
+        if order.sort == Sort::TitleZa {
+            dirs.reverse();
+        }
+        let mut out: Vec<TreeItem> = dirs
             .into_iter()
             .map(|(name, sub)| {
                 let path = if path.is_empty() {
@@ -1102,14 +1173,22 @@ fn build_tree(
                     format!("{path}/{name}")
                 };
                 let key = format!("dir:{path}");
-                let open = expanded.contains(&key);
+                let open = order.expanded.contains(&key);
                 TreeItem::new(key, name.to_owned())
-                    .children(items(sub, &path, expanded))
+                    .children(items(sub, &path, order))
                     .expanded(open)
             })
             .collect();
         let mut notes = dir.notes;
-        notes.sort_by_key(|n| n.title.to_lowercase());
+        notes.sort_by_cached_key(|n| n.title.to_lowercase());
+        // Stable sorts: notes modified at the same time stay in title order.
+        let time = |n: &&NoteRow| order.modified.get(&n.id).copied().unwrap_or(0);
+        match order.sort {
+            Sort::TitleAz => {}
+            Sort::TitleZa => notes.reverse(),
+            Sort::ModifiedNew => notes.sort_by_key(|n| std::cmp::Reverse(time(n))),
+            Sort::ModifiedOld => notes.sort_by_key(time),
+        }
         out.extend(
             notes
                 .into_iter()
@@ -1135,7 +1214,12 @@ fn build_tree(
         }
         dir.notes.push(note);
     }
-    items(root, "", expanded)
+    let order = Order {
+        expanded,
+        sort,
+        modified,
+    };
+    items(root, "", &order)
 }
 
 #[cfg(test)]
@@ -1143,8 +1227,45 @@ mod tests {
     // Not a glob: `gpui_kit::*` would bring GPUI's own `test` macro in.
     use super::{
         HashMap, HashSet, NoteRow, TreeItem, build_tree, folder_keys, folder_pages, move_expanded,
-        new_note_title,
+        new_note_title, sidebar::Sort,
     };
+
+    fn no_times() -> HashMap<String, i64> {
+        HashMap::new()
+    }
+
+    #[test]
+    fn notes_sort_by_title_or_modified_time_after_their_folders() {
+        let notes = [
+            row("b", "Bee"),
+            row("a", "Ant"),
+            row("c", "Cat"),
+            row("x/n", "N"),
+            row("y/n", "N"),
+        ];
+        let times = HashMap::from([("a".into(), 1), ("b".into(), 3), ("c".into(), 3)]);
+        let order = |sort| {
+            let items = build_tree(&notes, &HashMap::new(), &HashSet::new(), sort, &times);
+            items.iter().map(|i| i.id.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order(Sort::TitleAz),
+            ["dir:x", "dir:y", "note:a", "note:b", "note:c"]
+        );
+        assert_eq!(
+            order(Sort::TitleZa),
+            ["dir:y", "dir:x", "note:c", "note:b", "note:a"]
+        );
+        // Equal times keep title order; folders stay by name.
+        assert_eq!(
+            order(Sort::ModifiedNew),
+            ["dir:x", "dir:y", "note:b", "note:c", "note:a"]
+        );
+        assert_eq!(
+            order(Sort::ModifiedOld),
+            ["dir:x", "dir:y", "note:a", "note:b", "note:c"]
+        );
+    }
 
     fn row(id: &str, title: &str) -> NoteRow {
         NoteRow {
@@ -1172,7 +1293,13 @@ mod tests {
             row("a/c/d", "Deep"),
         ];
         let expanded = HashSet::from(["dir:a".to_owned()]);
-        let items = build_tree(&notes, &HashMap::new(), &expanded);
+        let items = build_tree(
+            &notes,
+            &HashMap::new(),
+            &expanded,
+            Sort::default(),
+            &no_times(),
+        );
         assert_eq!(
             shape(&items),
             [
@@ -1214,7 +1341,13 @@ mod tests {
         listed.sort();
         // `r` has two pages differing in case, so neither is its page.
         assert_eq!(listed, ["p=p/README", "q=q/readme"]);
-        let items = build_tree(&notes, &pages, &HashSet::new());
+        let items = build_tree(
+            &notes,
+            &pages,
+            &HashSet::new(),
+            Sort::default(),
+            &no_times(),
+        );
         assert_eq!(
             shape(&items),
             [

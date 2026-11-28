@@ -52,6 +52,8 @@ Built in Rust on [gpui-kit](https://gpui-kit.com). Runs on macOS, Linux and Wind
 
 - **Folder pages**: a folder's `README.md` is its page. `[[folder]]`, `[[folder/]]` and a markdown link to `folder/` open it, as on GitHub. In the tree, clicking the folder opens its page, which is not listed among the folder's notes. "Create folder page" in a folder's menu adds one.
 
+- Buttons over the tree: new note, new folder, sort order, auto-reveal of the open note, collapse all.
+
 - Delete moves the note to `.katib/trash/`.
 
 - **Export** a note with [Quarto](https://quarto.org) to HTML, PDF, Word, EPUB or GitHub markdown. "Run and export" also runs its R or Python code cells.
@@ -92,6 +94,12 @@ Built in Rust on [gpui-kit](https://gpui-kit.com). Runs on macOS, Linux and Wind
 
 - Optional **Git LFS** backend: `[objects] backend = "lfs"`. An unreachable LFS server delays attachments, not notes.
 
+### Agent
+
+- **Agent panel** beside the note (mod-shift-a). The built-in agent reads, searches and edits notes in the vault, and is told which note is open. Select text and press mod-shift-l, or right-click in live mode, to quote it into the prompt. Provider, model and key are set per machine in Settings, Agent.
+
+- Or run Claude Code, Gemini CLI or another ACP agent there: see [Outside agents in the panel](#outside-agents-in-the-panel-acp).
+
 ### Sync
 
 Opt-in per vault. katib commits, fetches, merges and pushes with the `git` binary, so your SSH agent, credential helper and git config apply unchanged.
@@ -122,9 +130,10 @@ Opt-in per vault. katib commits, fetches, merges and pushes with the `git` binar
 make run                      # opens demo/, a sample vault with sync off
 make run VAULT=~/notes        # opens another vault
 cargo run -p katib -- <vault> # the same, without make
+cargo run -p katib            # the last vault opened, or pick one
 ```
 
-A vault is any directory. To sync it, make it the top level of a git repository with a remote, then turn on sync in Settings or in `.katib/config.toml`:
+A vault is any directory. Without one named, katib opens the last vault this machine used, or asks for a folder. File, Open Vault... switches to another. To sync it, make it the top level of a git repository with a remote, then turn on sync in Settings or in `.katib/config.toml`:
 
 ```toml
 sync = true
@@ -197,6 +206,7 @@ language-servers = ["katib"]
 |-|-|
 | mod-p | command palette |
 | mod-e | toggle live and raw mode |
+| mod-f | find in note |
 | mod-n | new note |
 | mod-s | save |
 | mod-t / mod-w | new tab / close tab |
@@ -206,6 +216,8 @@ language-servers = ["katib"]
 | mod-shift-d | today's daily note |
 | mod-\ | toggle sidebar |
 | mod-shift-b | toggle backlinks |
+| mod-shift-a | toggle agent panel |
+| mod-shift-l | ask the agent about the selection |
 | mod-, | settings |
 | mod-click on a link | follow it, or create the missing note |
 

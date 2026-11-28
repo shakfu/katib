@@ -242,6 +242,109 @@ impl Document {
             .map_or(self.text.len(), |g| offset + g.len())
     }
 
+    /// Delete the selection, or back to the start of the word before the caret.
+    pub fn delete_word_back(&mut self) {
+        let range = match self.selection() {
+            r if r.is_empty() => self.prev_word(self.head)..self.head,
+            r => r,
+        };
+        self.replace(Some(range), "");
+    }
+
+    /// Delete the selection, or on to the end of the word after the caret.
+    pub fn delete_word_forward(&mut self) {
+        let range = match self.selection() {
+            r if r.is_empty() => self.head..self.next_word(self.head),
+            r => r,
+        };
+        self.replace(Some(range), "");
+    }
+
+    /// Break the line. In a list item, start the next item; in an empty item, end the list by
+    /// removing its marker. Not inside a code fence, where `- ` is code.
+    pub fn enter(&mut self) {
+        let range = self.edit_range(None);
+        let line = self.line_start(range.start);
+        let end = self.line_end(range.start);
+        let prefix = (!self.in_code_fence(line))
+            .then(|| list_prefix(&self.text[line..end]))
+            .flatten()
+            .filter(|(len, _)| range.start >= line + len);
+        match prefix {
+            Some((len, _)) if range.is_empty() && self.text[line + len..end].trim().is_empty() => {
+                self.replace(Some(line..end), "")
+            }
+            Some((_, next)) => self.replace(Some(range), &format!("\n{next}")),
+            None => self.replace(Some(range), "\n"),
+        }
+    }
+
+    /// Whether line start `line` is inside a fenced code block.
+    fn in_code_fence(&self, line: usize) -> bool {
+        let fences = self.text[..line]
+            .lines()
+            .filter(|l| {
+                let l = l.trim_start();
+                l.starts_with("```") || l.starts_with("~~~")
+            })
+            .count();
+        fences % 2 == 1
+    }
+
+    /// The start of the word before `offset`, past any spaces and punctuation.
+    pub fn prev_word(&self, offset: usize) -> usize {
+        self.text[..offset]
+            .split_word_bound_indices()
+            .rev()
+            .find(|(_, w)| is_word(w))
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// The end of the word after `offset`, past any spaces and punctuation.
+    pub fn next_word(&self, offset: usize) -> usize {
+        self.text[offset..]
+            .split_word_bound_indices()
+            .find(|(_, w)| is_word(w))
+            .map_or(self.text.len(), |(i, w)| offset + i + w.len())
+    }
+
+    /// The word, or run of spaces or punctuation, at `offset`, for a double-click. At a word's
+    /// end the word wins over what follows it.
+    pub fn word_at(&self, offset: usize) -> Range<usize> {
+        let mut prev: Option<(Range<usize>, bool)> = None;
+        for (i, w) in self.text.split_word_bound_indices() {
+            let r = i..i + w.len();
+            if offset < r.end {
+                return match prev {
+                    Some((p, true)) if offset == r.start && !is_word(w) => p,
+                    _ => r,
+                };
+            }
+            prev = Some((r, is_word(w)));
+        }
+        prev.map_or(0..0, |(r, _)| r)
+    }
+
+    /// Every match of `query`, ignoring case, in order and not overlapping.
+    pub fn find(&self, query: &str) -> Vec<Range<usize>> {
+        let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+        let mut out = Vec::new();
+        if query.is_empty() {
+            return out;
+        }
+        let mut at = 0;
+        while let Some(c) = self.text[at..].chars().next() {
+            match match_at(&self.text[at..], &query) {
+                Some(len) => {
+                    out.push(at..at + len);
+                    at += len;
+                }
+                None => at += c.len_utf8(),
+            }
+        }
+        out
+    }
+
     pub fn line_start(&self, offset: usize) -> usize {
         self.text[..offset].rfind('\n').map_or(0, |i| i + 1)
     }
@@ -290,6 +393,67 @@ impl Document {
         }
         offset
     }
+}
+
+/// The byte length of the start of `text` that lowercases to `query`, if one does. Compared by
+/// lowercased chars, so offsets stay in `text`'s bytes even where case changes a char's length.
+fn match_at(text: &str, query: &[char]) -> Option<usize> {
+    let mut want = query.iter();
+    for (i, c) in text.char_indices() {
+        for l in c.to_lowercase() {
+            if want.next() != Some(&l) {
+                return None;
+            }
+        }
+        if want.len() == 0 {
+            return Some(i + c.len_utf8());
+        }
+    }
+    None
+}
+
+fn is_word(segment: &str) -> bool {
+    segment.chars().any(char::is_alphanumeric)
+}
+
+/// A list item's markup at the start of `line`: its length, and the markup the next item
+/// starts with. Bullets repeat, numbers count up, a task box comes back unticked.
+fn list_prefix(line: &str) -> Option<(usize, String)> {
+    let spaces = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+    let indent = spaces(line);
+    let rest = &line[indent..];
+    let (marker, next) = match rest.chars().next()? {
+        c @ ('-' | '*' | '+') => (1, c.to_string()),
+        _ => {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            // CommonMark caps an ordered marker at 9 digits.
+            if !(1..=9).contains(&digits) {
+                return None;
+            }
+            let delim = rest[digits..]
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '.' | ')'))?;
+            let n: u64 = rest[..digits].parse().ok()?;
+            (digits + 1, format!("{}{delim}", n + 1))
+        }
+    };
+    // A marker needs a space after it: `-x`, `**bold**` and `---` are not items.
+    let gap = spaces(&rest[marker..]);
+    if gap == 0 {
+        return None;
+    }
+    let mut len = indent + marker + gap;
+    let mut next = format!("{}{next}{}", &line[..indent], &rest[marker..marker + gap]);
+    let body = &line[len..];
+    if ["[ ]", "[x]", "[X]"].iter().any(|b| body.starts_with(b)) {
+        let gap = spaces(&body[3..]);
+        if gap > 0 || body.len() == 3 {
+            len += 3 + gap;
+            next.push_str("[ ] ");
+        }
+    }
+    Some((len, next))
 }
 
 /// Merge `next` into `last` when it continues it: typing on, deleting
@@ -462,6 +626,139 @@ mod tests {
         typed(&mut d, "b");
         assert!(!d.redo());
         assert_eq!(d.text(), "b");
+    }
+
+    /// A document from `text` with the caret at its `|`, which is removed.
+    fn at(text: &str) -> Document {
+        let head = text.find('|').expect("a caret");
+        let mut d = Document::new(text.replacen('|', "", 1));
+        d.move_to(head, false);
+        d
+    }
+
+    /// The text with `|` at the caret.
+    fn shown(d: &Document) -> String {
+        let mut s = d.text().to_owned();
+        s.insert(d.head(), '|');
+        s
+    }
+
+    fn entered(text: &str) -> String {
+        let mut d = at(text);
+        d.enter();
+        shown(&d)
+    }
+
+    #[test]
+    fn enter_continues_a_list() {
+        assert_eq!(entered("- one|"), "- one\n- |");
+        assert_eq!(entered("  * one|"), "  * one\n  * |");
+        assert_eq!(entered("9. nine|"), "9. nine\n10. |");
+        assert_eq!(entered("1) a|"), "1) a\n2) |");
+        assert_eq!(entered("- [x] done|"), "- [x] done\n- [ ] |");
+        // Mid-item, the rest of the line becomes the next item.
+        assert_eq!(entered("- one| two"), "- one\n- | two");
+    }
+
+    #[test]
+    fn enter_in_an_empty_item_ends_the_list() {
+        assert_eq!(entered("- a\n- |"), "- a\n|");
+        assert_eq!(entered("- a\n  - [ ] |"), "- a\n|");
+        assert_eq!(entered("1. a\n2. |"), "1. a\n|");
+        // A box with no space after it is still an empty item.
+        assert_eq!(entered("- [ ]|"), "|");
+    }
+
+    #[test]
+    fn enter_outside_an_item_breaks_the_line() {
+        assert_eq!(entered("plain|"), "plain\n|");
+        assert_eq!(entered("-|x"), "-\n|x");
+        assert_eq!(entered("**bold**|"), "**bold**\n|");
+        assert_eq!(entered("---|"), "---\n|");
+        // Before the marker's end, Enter does not make an item.
+        assert_eq!(entered("-| one"), "-\n| one");
+        assert_eq!(entered("1234567890. x|"), "1234567890. x\n|");
+        assert_eq!(entered("```\n- code|\n```"), "```\n- code\n|\n```");
+        assert_eq!(entered("```\n```\n- a|"), "```\n```\n- a\n- |");
+    }
+
+    #[test]
+    fn enter_replaces_the_selection_and_is_one_undo_step() {
+        let mut d = Document::new("- one two");
+        d.select(5..9, false);
+        d.enter();
+        assert_eq!(shown(&d), "- one\n- |");
+        d.undo();
+        assert_eq!(d.text(), "- one two");
+    }
+
+    #[test]
+    fn words_skip_spaces_and_punctuation() {
+        let d = Document::new("one, two  three");
+        assert_eq!(d.next_word(0), 3);
+        assert_eq!(d.next_word(3), 8);
+        assert_eq!(d.next_word(9), 15);
+        assert_eq!(d.next_word(15), 15);
+        assert_eq!(d.prev_word(15), 10);
+        assert_eq!(d.prev_word(10), 5);
+        assert_eq!(d.prev_word(6), 5);
+        assert_eq!(d.prev_word(4), 0);
+        assert_eq!(d.prev_word(0), 0);
+        // An apostrophe stays inside a word; other scripts are words too.
+        let d = Document::new("don't caf\u{e9}");
+        assert_eq!(d.next_word(0), 5);
+        assert_eq!(d.next_word(5), 11);
+    }
+
+    #[test]
+    fn delete_word_takes_one_word_or_the_selection() {
+        let mut d = at("one two|");
+        d.delete_word_back();
+        assert_eq!(shown(&d), "one |");
+        d.delete_word_back();
+        assert_eq!(shown(&d), "|");
+        // Two deletions back are one undo step.
+        d.undo();
+        assert_eq!(d.text(), "one two");
+        let mut d = at("|one two");
+        d.delete_word_forward();
+        assert_eq!(shown(&d), "| two");
+        let mut d = Document::new("one two");
+        d.select(1..5, false);
+        d.delete_word_back();
+        assert_eq!(shown(&d), "o|wo");
+    }
+
+    #[test]
+    // One match is a one-element list of ranges, not a range to expand.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn find_ignores_case_and_keeps_byte_offsets() {
+        let d = Document::new("Note, note, NOTE");
+        assert_eq!(d.find("note"), [0..4, 6..10, 12..16]);
+        assert_eq!(d.find("aa"), Vec::<Range<usize>>::new());
+        assert_eq!(d.find(""), Vec::<Range<usize>>::new());
+        // Matches do not overlap.
+        assert_eq!(Document::new("aaa").find("aa"), [0..2]);
+        // Offsets are the text's: a 2-byte char before the match, and one in it.
+        assert_eq!(Document::new("\u{e9}t\u{c9}").find("t\u{e9}"), [2..5]);
+        // A query cut inside a char's lowercase form does not match it.
+        assert_eq!(
+            Document::new("\u{130}").find("i"),
+            Vec::<Range<usize>>::new()
+        );
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word() {
+        let d = Document::new("one two, three");
+        assert_eq!(d.word_at(1), 0..3);
+        assert_eq!(d.word_at(0), 0..3);
+        // At a word's end, the word rather than the space after it.
+        assert_eq!(d.word_at(3), 0..3);
+        assert_eq!(d.word_at(7), 4..7);
+        assert_eq!(d.word_at(8), 8..9);
+        assert_eq!(d.word_at(14), 9..14);
+        assert_eq!(Document::new("").word_at(0), 0..0);
     }
 
     #[test]
