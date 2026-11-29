@@ -197,6 +197,8 @@ pub struct LiveEditor {
     focus: FocusHandle,
     doc: Document,
     projection: Projection,
+    /// The text and caret `projection` was made from.
+    projected: Option<(String, Option<usize>)>,
     /// From the last prepaint; window coordinates.
     geometry: HashMap<u64, LeafGeometry>,
     /// The x a vertical move aims for, kept across consecutive vertical moves.
@@ -237,6 +239,7 @@ impl LiveEditor {
             _subscriptions: subscriptions,
             doc: Document::new(text),
             projection: Projection::default(),
+            projected: None,
             geometry: HashMap::new(),
             goal_x: None,
             selecting: false,
@@ -890,7 +893,14 @@ impl Render for LiveEditor {
         let started = Instant::now();
         // Unfocused, there is no caret to edit at, so no block shows its markdown.
         let head = self.focus.is_focused(window).then(|| self.doc.head());
-        self.projection = project(self.doc.text(), head);
+        // Scrolling, hovering and most caret moves leave the projection as it was.
+        let current = self.projected.as_ref().is_some_and(|(text, was)| {
+            text == self.doc.text() && self.projection.same_raw(*was, head)
+        });
+        if !current {
+            self.projection = project(self.doc.text(), head);
+            self.projected = Some((self.doc.text().to_owned(), head));
+        }
         self.timing.project = started.elapsed();
         self.timing.started = Some(started);
 

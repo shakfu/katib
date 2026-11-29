@@ -334,6 +334,8 @@ pub struct Katib {
     reveal: bool,
     /// The tree row last revealed.
     revealed: Option<SharedString>,
+    /// The folder the tree shows alone, by path; `None` shows the whole vault.
+    hoist: Option<String>,
     tabs: Vec<tabs::Tab>,
     /// The tab shown; meaningless while `tabs` is empty.
     active: usize,
@@ -448,6 +450,7 @@ impl Katib {
             sort: sidebar::Sort::default(),
             reveal: false,
             revealed: None,
+            hoist: None,
             tabs: Vec::new(),
             active: 0,
             backlinks: Vec::new(),
@@ -498,6 +501,13 @@ impl Katib {
                 // A folder that is gone must not come back expanded.
                 let dirs = folder_keys(&notes);
                 self.expanded.retain(|k| dirs.contains(k));
+                if self
+                    .hoist
+                    .as_ref()
+                    .is_some_and(|h| !dirs.contains(&format!("dir:{h}")))
+                {
+                    self.hoist = None;
+                }
                 self.pages = folder_pages(&notes);
                 self.notes = notes;
                 true
@@ -532,9 +542,13 @@ impl Katib {
             }
             _ => TreeItem::new(note_key(&id), ""),
         });
-        self.tree
-            .update(cx, |t, cx| t.set_selected_item(item.as_ref(), cx));
         self.reveal(item.as_ref(), cx);
+        // Select only a visible row: `set_selected_item` opens the folders above a hidden one,
+        // which reopened a folder the user had collapsed on every refresh.
+        self.tree.update(cx, |t, cx| {
+            let ix = item.as_ref().and_then(|i| t.index_of(&i.id));
+            t.set_selected_index(ix, cx)
+        });
         cx.notify();
     }
 
@@ -1098,18 +1112,26 @@ fn folder_keys(notes: &[NoteRow]) -> HashSet<String> {
     keys
 }
 
+/// Path `path` after folder `from` moves to `to`; `None` if `path` is not in `from`.
+fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = path.strip_prefix(from)?;
+    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+}
+
 /// Follow folder `from` to `to` in the set of expanded folder keys.
 fn move_expanded(expanded: &mut HashSet<String>, from: &str, to: &str) {
-    let (from, to) = (format!("dir:{from}"), format!("dir:{to}"));
-    let moved: Vec<String> = expanded
-        .iter()
-        .filter(|k| **k == from || k.starts_with(&format!("{from}/")))
-        .cloned()
+    *expanded = expanded
+        .drain()
+        .map(|key| {
+            match key
+                .strip_prefix("dir:")
+                .and_then(|p| moved_path(p, from, to))
+            {
+                Some(path) => format!("dir:{path}"),
+                None => key,
+            }
+        })
         .collect();
-    for key in moved {
-        expanded.remove(&key);
-        expanded.insert(format!("{to}{}", &key[from.len()..]));
-    }
 }
 
 /// The heading a new note `id` starts with: its file name, or for a folder
@@ -1227,7 +1249,7 @@ mod tests {
     // Not a glob: `gpui_kit::*` would bring GPUI's own `test` macro in.
     use super::{
         HashMap, HashSet, NoteRow, TreeItem, build_tree, folder_keys, folder_pages, move_expanded,
-        new_note_title, sidebar::Sort,
+        moved_path, new_note_title, sidebar::Sort,
     };
 
     fn no_times() -> HashMap<String, i64> {
@@ -1320,6 +1342,8 @@ mod tests {
         let mut keys: Vec<_> = expanded.iter().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["dir:pp", "dir:w/p", "dir:w/p/q", "dir:x"]);
+        assert_eq!(moved_path("p/q", "p", "w/p").as_deref(), Some("w/p/q"));
+        assert_eq!(moved_path("pp", "p", "w/p"), None);
         let dirs = folder_keys(&[row("w/p/q/n", "N"), row("top", "T")]);
         let mut dirs: Vec<_> = dirs.into_iter().collect();
         dirs.sort();

@@ -70,7 +70,8 @@ assets::icon_assets!(
         FolderPlus,
         ArrowUpDown,
         LocateFixed,
-        ChevronsDownUp
+        ChevronsDownUp,
+        ArrowUpToLine
     ]
 );
 
@@ -173,6 +174,7 @@ mod tests {
             ArrowUpDown,
             LocateFixed,
             ChevronsDownUp,
+            ArrowUpToLine,
             Bot,
         ] {
             let bytes = AppAssets.load(icon.path().as_ref()).unwrap();

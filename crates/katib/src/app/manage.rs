@@ -123,7 +123,12 @@ impl Katib {
     }
 
     /// Ask for a folder name in folder `dir`.
-    fn prompt_folder_in(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prompt_folder_in(
+        &mut self,
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.prompt_with(
             Naming::CreateFolder,
             "New folder",
@@ -346,6 +351,10 @@ impl Katib {
             Ok(moved) => {
                 if folder {
                     super::move_expanded(&mut self.expanded, from, to);
+                    let hoist = self.hoist.as_deref();
+                    if let Some(path) = hoist.and_then(|h| super::moved_path(h, from, to)) {
+                        self.hoist = Some(path);
+                    }
                 }
                 self.rename_in_history(|id| moved.new_id(id).map(str::to_owned));
                 if let Err(e) = self.index.borrow_mut().sync(&self.vault) {
@@ -579,7 +588,7 @@ impl Katib {
                     Rc::new(move |this, w, cx| this.create(&format!("{c}/README"), false, w, cx)),
                 )),
             };
-            let d = dir.to_owned();
+            let (d, h) = (dir.to_owned(), dir.to_owned());
             menu.item(item(
                 "New note here...",
                 Rc::new(move |this, w, cx| this.prompt_new_in(&a, w, cx)),
@@ -591,6 +600,11 @@ impl Katib {
             .item(item(
                 "Rename or move folder...",
                 Rc::new(move |this, w, cx| this.prompt_name(Naming::MoveFolder(b.clone()), w, cx)),
+            ))
+            .separator()
+            .item(item(
+                "Hoist folder",
+                Rc::new(move |this, _, cx| this.hoist(Some(h.clone()), cx)),
             ))
         } else {
             menu

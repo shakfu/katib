@@ -263,6 +263,7 @@ impl Katib {
                 .collect(),
         );
         let menu_pages = pages.clone();
+        let hoisted = self.hoist.is_some();
         let tree = tree(&self.tree, move |ix, entry, selected, _, _| {
             let item = entry.item();
             // A folder holding only its page has no children, but is still a folder.
@@ -293,7 +294,8 @@ impl Katib {
         })
         .context_menu(move |_, entry, menu, _, _| {
             let id = &entry.item().id;
-            Katib::tree_menu(&menu_view, id, menu_pages.get(id.as_ref()).cloned(), menu)
+            let menu = Katib::tree_menu(&menu_view, id, menu_pages.get(id.as_ref()).cloned(), menu);
+            Katib::unhoist_item(&menu_view, hoisted, menu)
         })
         .text_sm()
         .p_1()
@@ -309,6 +311,10 @@ impl Katib {
         let Some(pane) = self.pane().cloned() else {
             return self.overview(cx);
         };
+        let note = v_flex()
+            .size_full()
+            .children(self.breadcrumbs(cx))
+            .child(div().flex_1().min_h_0().child(pane));
         let theme = cx.theme();
         let backlinks = self.backlinks.iter().enumerate().map(|(ix, b)| {
             let id = b.src.clone();
@@ -351,7 +357,7 @@ impl Katib {
             );
         if open {
             v_resizable("note-and-backlinks")
-                .child(resizable_panel().child(pane.clone()))
+                .child(resizable_panel().child(note))
                 .child(
                     resizable_panel().size(px(160.)).child(
                         v_flex()
@@ -366,7 +372,7 @@ impl Katib {
         } else {
             v_flex()
                 .size_full()
-                .child(div().flex_1().min_h_0().child(pane.clone()))
+                .child(div().flex_1().min_h_0().child(note))
                 .child(header)
                 .into_any_element()
         }

@@ -10,3 +10,7 @@ A notes app in Rust with gpui-kit. See [[Welcome]] and [[projects/sync|sync]].
 | editor | katib-editor |
 | sync | katib-sync |
 
+
+## TODO
+- [ ] add quarto project rendering from folder
+- [ ] add live rendering of quarto code blocks

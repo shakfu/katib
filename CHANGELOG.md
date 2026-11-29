@@ -36,7 +36,11 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 - **Overview.** Recent changes with the last commit's author, tasks, and link stats: most-linked notes, orphans, dead ends, tags, and the broken link count.
 
-- **Sidebar buttons.** Over the note tree: new note, new folder, sort order (title A to Z or Z to A, modified new to old or old to new; folders stay first, by name), auto-reveal of the open note, and collapse all. Right-click the sidebar's empty space for a new note or folder. The sort order and auto-reveal last until the window closes.
+- **Sidebar buttons.** Over the note tree: new note, new folder, sort order (title A to Z or Z to A, modified new to old or old to new; folders stay first, by name), auto-reveal of the open note, and collapse all. Right-click the sidebar's empty space for a new note or folder. The sort order and auto-reveal last until the window closes. With auto-reveal off, the tree highlights the open note only if its row is visible, and never opens a folder to show it.
+
+- **Folder hoisting.** "Hoist folder" in a folder's menu shows only that folder's contents in the tree. While hoisted, an unhoist button over the tree and "Unhoist" in the sidebar's right-click menus show the whole vault again. While hoisted, the new note and new folder buttons create in that folder, and notes outside it are not revealed. The hoist follows a moved folder, ends when the folder goes, and lasts until the window closes.
+
+- **Breadcrumbs.** A trail over the note names its vault, folders and title. Click a folder to hoist it, or the vault to show everything; the hoisted folder's crumb is highlighted. Folder crumbs hoist rather than open the folder's page, since every folder can be hoisted but not every folder has a page.
 
 - **Live mode editing keys.** Word move, select and delete (alt on macOS, ctrl elsewhere), document start and end, shift to select to line start or end, double-click for a word and triple-click for a line, page up and page down. Enter in a list item starts the next one, counting numbers up and unticking a task box; Enter in an empty item ends the list. Not inside a code fence.
 
@@ -61,6 +65,10 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 - Search weights a match in the title (10) over a heading or tag (5) over body text (1). The index schema is now version 4; each vault's index rebuilds on first open.
 
 - `.katib/config.toml` is read in one place, `katib_core::config`. An unknown backend value is reported, not guessed at.
+
+- Live mode re-parses a note only when its text changes or the caret enters another block. Before, every frame re-parsed the whole note, scrolling included: 1.6 ms for 32 KiB in a release build.
+
+- Dev builds optimize dependencies (`opt-level = 2`), as unoptimized GPUI made `make run` jitter. Workspace crates stay unoptimized. The first dev build takes longer.
 
 ### Fixed
 

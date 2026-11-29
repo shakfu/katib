@@ -273,7 +273,7 @@ Built from gpui-kit 0.11.0 components:
 
 - `Toolbar`: sidebar, palette, new note, the daily-note `Calendar` in a `Popover`, mode, settings, and a `DropdownMenu` of note commands.
 
-- A `Tree` of the vault, with a context menu per note and folder, and one on its empty space for a new note or folder. Buttons over it: new note, new folder, sort order, auto-reveal, collapse all. Sorting by modified time rebuilds the tree after each index sync, since a save moves its note. Auto-reveal acts once per note opened, so it does not fight the user scrolling the tree.
+- A `Tree` of the vault, with a context menu per note and folder, and one on its empty space for a new note or folder. Buttons over it: new note, new folder, sort order, auto-reveal, collapse all. Sorting by modified time rebuilds the tree after each index sync, since a save moves its note. Auto-reveal acts once per note opened, so it does not fight the user scrolling the tree. A hoisted folder's contents become the tree's roots. Keys stay vault-absolute, so expansion, menus and selection need no change, and a note outside the hoist matches no row.
 
 - `TabBar`: one tab per open note. Opening a note shows its tab if it has one, else replaces the active tab's note; "new tab" (cmd-t, or the tree menu) opens beside it. Each tab autosaves on its own; sync waits until every tab is saved.
 

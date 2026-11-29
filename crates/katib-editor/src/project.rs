@@ -75,6 +75,21 @@ impl Projection {
     pub fn leaf(&self, key: u64) -> Option<&LeafMap> {
         self.leaves.iter().find(|l| l.key == key)
     }
+
+    /// Whether carets `a` and `b` lie in the same segments, so `project` gives the same result
+    /// for both on this projection's text.
+    pub fn same_raw(&self, a: Option<usize>, b: Option<usize>) -> bool {
+        a == b
+            || self
+                .segments
+                .iter()
+                .all(|s| holds(&s.source, a) == holds(&s.source, b))
+    }
+}
+
+/// Whether caret `head` lies in `source`, which then shows as raw lines.
+fn holds(source: &Range<usize>, head: Option<usize>) -> bool {
+    head.is_some_and(|h| source.start <= h && h <= source.end)
 }
 
 /// Project `text` with the caret at byte `head`; `None` (the editor is not
@@ -84,7 +99,7 @@ pub fn project(text: &str, head: Option<usize>) -> Projection {
     let mut out = Projection::default();
     let mut keys = 0u64;
     for (source, nodes) in segments(text, &root) {
-        let active = head.is_some_and(|h| source.start <= h && h <= source.end);
+        let active = holds(&source, head);
         let first_leaf = out.leaves.len();
         let front_matter = matches!(
             nodes.as_slice(),
@@ -505,6 +520,31 @@ mod tests {
             .iter()
             .map(|s| (format!("{:?}", s.source), s.raw, s.blocks.len()))
             .collect()
+    }
+
+    #[test]
+    fn carets_in_the_same_segments_project_the_same() {
+        let text = "# T\n\npara **one**\npara two\n\n- a\n- [[b]]\n\n```\ncode\n```\n";
+        let shown = |p: &Projection| format!("{:?} {:?}", p.segments, p.leaves);
+        let heads: Vec<_> = [None]
+            .into_iter()
+            .chain((0..=text.len()).map(Some))
+            .collect();
+        let mut reused = 0;
+        for &a in &heads {
+            let from_a = project(text, a);
+            for &b in &heads {
+                if from_a.same_raw(a, b) {
+                    assert_eq!(shown(&from_a), shown(&project(text, b)), "{a:?} {b:?}");
+                    reused += 1;
+                }
+            }
+        }
+        // Most caret moves stay in their segment, so most frames reuse the projection.
+        assert!(reused > heads.len() * 2, "{reused}");
+        let p = project(text, Some(0));
+        assert!(!p.same_raw(Some(0), Some(6)));
+        assert!(!p.same_raw(Some(0), None));
     }
 
     #[test]
