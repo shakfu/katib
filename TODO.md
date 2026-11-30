@@ -2,7 +2,23 @@
 
 ## Critical
 
+### Compute review (c07c616, unverified)
+
+- [ ] `check_url` (`katib-core/src/compute.rs:224`) reads the host without removing `user:pass@`; `http://localhost:80@evil.com` passes as local and the token goes out over plain HTTP. Parse with `url::Url` and check `host_str()`
+- [ ] The synced vault config chooses where `compute.key` is sent (`katib/src/compute.rs:54`), and opening a note sends it with no prompt. Key the token by service host, or confirm the first send to a new one
+- [ ] `stub.py:609` accepts a negative `Content-Length`, and `rfile.read(-1)` then reads with no limit; a non-numeric value raises outside the `try`. Reject missing, negative or non-integer values with 400/411
+
 ## High
+
+### Compute review (c07c616, unverified)
+
+- [ ] Plain export of a note that mixes query cells with other Python/R cells always fails (`app/export.rs:101`): `auto_runs` is false, so no run starts. Run setup and query cells on their own, add a Run action, or export them as code
+- [ ] A failed run leaves `self.sent` set (`pane.rs:275`); cells never rerun until their code changes. Clear it on `Err`
+- [ ] Overlapping runs: an older run can overwrite newer cached results on disk (`pane.rs:270`). Store only after the `this.sent == notebook` check
+- [ ] Insert query at byte 0 or in front matter puts the cell above `---` (`query.rs:321`). Clamp to the front matter's end; fix `inserting_adds_the_cell_and_a_setup_cell`, which asserts the broken output
+- [ ] `replace` and `with_import` treat the last code line of a cell left open at EOF as its closing fence (`query.rs:335`). Check for the fence; append one if missing
+- [ ] `occurrence` counts `{bash}`/`{julia}` cells and lookup ignores language (`katib-core/src/compute.rs:134`); a cell can show no output or another cell's output. Count only `runs(&c.lang)` cells
+- [ ] A float choice shows as `2.0` but is written as `2` (`query.rs:185`); on re-edit the Select is empty and the value resets to its default. Compare parsed f64s
 
 ### Quarto and q2 (design: docs/dev/computations.md)
 
@@ -26,7 +42,6 @@ Rule: do not re-implement Quarto in katib. Quarto renders; q2 (https://github.co
 - [ ] "Run cells" for plain cells on a service that allows them
 - [ ] One line in computations.md section 7: a `str` parameter without choices passes any text to the package's code
 - [ ] Production service: a warm kernel pool, a token per user, blocking network egress from the container
-- [ ] Key `compute.key` by service host, not one token per machine
 - [ ] Bundle `compute-stub/stub.py` with an installed katib; today dev mode finds it at a path compiled in from the repo
 - [ ] R plots (PNG from IRkernel and the `Rscript` runner) are untested
 - [ ] Quiet the dev stub's request log in `cargo test`
