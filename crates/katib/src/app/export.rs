@@ -1,5 +1,9 @@
 //! Exporting the open note with Quarto (`katib_core::export`). "Export"
 //! never runs the note's code; "Run and export" does, and says so first.
+//!
+//! With a compute service, "Export" shows query cells' cached results, and
+//! renders with the local `quarto` if there is one, else on the service
+//! (docs/dev/computations.md section 8). "Run and export" stays local.
 
 use std::sync::{
     Arc,
@@ -15,12 +19,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use katib_core::{
-    Index,
+    Index, compute,
     export::{self, ExportError, Format},
     github,
 };
 
 use super::{Katib, notify_error};
+use crate::compute::Service;
 
 /// The export in progress.
 pub(super) struct Exporting {
@@ -39,6 +44,12 @@ impl Katib {
             (
                 "Run and export note",
                 "Runs the note's code cells as you, in its folder, with your files and network.",
+            )
+        } else if Service::for_vault(self.config.compute.clone()).is_some() {
+            (
+                "Export note",
+                "Query cells show their results; other code is shown, not run. The file goes \
+                 to .katib/out/ and opens.",
             )
         } else {
             (
@@ -82,10 +93,17 @@ impl Katib {
         if let Err(e) = self.index.borrow_mut().sync(&self.vault) {
             return notify_error(window, cx, e.to_string());
         }
-        let staged = match export::stage(&self.vault, &self.index.borrow(), &id) {
+        let mut staged = match export::stage(&self.vault, &self.index.borrow(), &id) {
             Ok(staged) => staged,
             Err(e) => return notify_error(window, cx, e.to_string()),
         };
+        let service = Service::for_vault(self.config.compute.clone());
+        if service.is_some() && !run {
+            let record = compute::load(&self.vault, &id).unwrap_or_default();
+            if let Err(e) = staged.with_outputs(&self.vault, &record) {
+                return notify_error(window, cx, e.to_string());
+            }
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let verb = if run { "Running" } else { "Exporting" };
         self.exporting = Some(Exporting {
@@ -95,17 +113,38 @@ impl Katib {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { export::render(&staged, format, run, &cancel) })
+                .background_spawn(async move {
+                    // Plain renders run no code, so the service's Quarto stands in for a
+                    // missing local one. A run stays local: the service runs only queries.
+                    match service {
+                        Some(service) if !run && export::find_quarto().is_none() => {
+                            let bundle = export::bundle(&staged, format)?;
+                            let (url, token) = service.endpoint().map_err(ExportError::Compute)?;
+                            let bytes = crate::compute::render(&url, token.as_deref(), bundle)
+                                .map_err(ExportError::Compute)?;
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(ExportError::Cancelled);
+                            }
+                            export::save(&staged, format, &bytes).map(|p| (p, true))
+                        }
+                        _ => export::render(&staged, format, run, &cancel).map(|p| (p, false)),
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.exporting = None;
                 cx.notify();
                 match result {
-                    Ok(path) => {
+                    Ok((path, remote)) => {
                         cx.open_with_system(&path);
                         let shown = path.strip_prefix(this.vault.root()).unwrap_or(&path);
+                        let by = if remote {
+                            ", rendered by the compute service"
+                        } else {
+                            ""
+                        };
                         window.push_notification(
-                            Notification::info(format!("Exported to {}", shown.display())),
+                            Notification::info(format!("Exported to {}{by}", shown.display())),
                             cx,
                         );
                     }

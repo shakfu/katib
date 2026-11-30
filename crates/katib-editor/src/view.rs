@@ -27,7 +27,7 @@ use katib_core::{
     complete::{completion_edit, wiki_query},
 };
 
-use crate::{Document, Projection, project};
+use crate::{Document, Projection, project_with};
 
 const CONTEXT: &str = "KatibEditor";
 
@@ -106,6 +106,8 @@ pub enum EditorEvent {
     PasteImage(Vec<u8>, &'static str),
     /// Files were pasted (copied in a file manager).
     PasteFiles(Vec<std::path::PathBuf>),
+    /// A code cell's output was clicked: the cell's first byte. The caret did not move.
+    OutputClicked(usize),
 }
 
 /// Edits further apart than this are separate undo steps.
@@ -199,6 +201,8 @@ pub struct LiveEditor {
     projection: Projection,
     /// The text and caret `projection` was made from.
     projected: Option<(String, Option<usize>)>,
+    /// Code cell outputs from the compute service.
+    record: Option<Rc<katib_core::compute::Record>>,
     /// From the last prepaint; window coordinates.
     geometry: HashMap<u64, LeafGeometry>,
     /// The x a vertical move aims for, kept across consecutive vertical moves.
@@ -240,6 +244,7 @@ impl LiveEditor {
             doc: Document::new(text),
             projection: Projection::default(),
             projected: None,
+            record: None,
             geometry: HashMap::new(),
             goal_x: None,
             selecting: false,
@@ -429,6 +434,17 @@ impl LiveEditor {
                 );
                 path.into()
             });
+        cx.notify();
+    }
+
+    /// Draw code cells with the outputs in `record`.
+    pub fn set_record(
+        &mut self,
+        record: Option<Rc<katib_core::compute::Record>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.record = record;
+        self.projected = None;
         cx.notify();
     }
 
@@ -764,6 +780,20 @@ impl LiveEditor {
         )
     }
 
+    /// The cell whose output is drawn under window point `p`.
+    fn output_at(&self, p: Point<Pixels>) -> Option<usize> {
+        self.projection
+            .leaves
+            .iter()
+            .filter(|l| self.projection.outputs.contains(&l.key))
+            .find(|l| {
+                self.geometry
+                    .get(&l.key)
+                    .is_some_and(|g| g.bounds().contains(&p))
+            })
+            .map(|l| l.source.start)
+    }
+
     fn decorations(&self, cx: &App) -> HashMap<u64, Vec<(Range<usize>, Hsla)>> {
         let mut out: HashMap<u64, Vec<_>> = HashMap::new();
         let sel = self.doc.selection();
@@ -839,6 +869,14 @@ impl LiveEditor {
             self.toggle_item(marker, window, cx);
             return;
         }
+        if e.click_count == 1
+            && !e.modifiers.shift
+            && !e.modifiers.secondary(cx)
+            && let Some(cell) = self.output_at(e.position)
+        {
+            cx.emit(EditorEvent::OutputClicked(cell));
+            return;
+        }
         window.focus(&self.focus, cx);
         if e.modifiers.secondary(cx)
             && let Some(offset) = self.source_at(e.position)
@@ -898,7 +936,7 @@ impl Render for LiveEditor {
             text == self.doc.text() && self.projection.same_raw(*was, head)
         });
         if !current {
-            self.projection = project(self.doc.text(), head);
+            self.projection = project_with(self.doc.text(), head, self.record.as_deref());
             self.projected = Some((self.doc.text().to_owned(), head));
         }
         self.timing.project = started.elapsed();

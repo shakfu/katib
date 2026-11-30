@@ -3,6 +3,7 @@
 mod agent;
 mod app;
 mod complete;
+mod compute;
 mod pane;
 mod vaults;
 

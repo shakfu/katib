@@ -9,3 +9,6 @@ gpui-kit.workspace = true
 katib-core.workspace = true
 unicode-segmentation = "1.12"
 
+
+[dev-dependencies]
+serde_json = "1"

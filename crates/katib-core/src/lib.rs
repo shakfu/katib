@@ -2,6 +2,7 @@
 
 pub mod attach;
 pub mod complete;
+pub mod compute;
 pub mod config;
 pub mod export;
 pub mod front;

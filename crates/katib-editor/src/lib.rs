@@ -5,5 +5,5 @@ mod project;
 mod view;
 
 pub use doc::Document;
-pub use project::{LeafMap, Projection, Segment, project};
+pub use project::{LeafMap, Projection, Segment, project, project_with};
 pub use view::{Completer, EditorEvent, LiveEditor, init};

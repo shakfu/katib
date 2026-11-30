@@ -1,0 +1,7 @@
+Package: acmereports
+Title: Demo Queries for the katib Compute Stub
+Version: 0.1.0
+Description: Made-up figures for one company, drawn as markdown tables.
+License: MIT
+Encoding: UTF-8
+Imports: repr

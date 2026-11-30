@@ -1,8 +1,10 @@
 //! `.katib/config.toml`: the vault's committed settings (design.md section 2).
 //!
-//! Three keys exist, so this reads and writes them directly rather than
+//! Four keys exist, so this reads and writes them directly rather than
 //! pulling in a TOML parser: a top-level `sync = true`,
-//! `[objects] backend = "..."` and `[journal] folder = "..."`.
+//! `[objects] backend = "..."`, `[journal] folder = "..."` and
+//! `[compute] url = "..."`. The settings dialog does not edit `compute`, so
+//! `write` leaves its line as it is.
 
 use std::{fs, io};
 
@@ -30,6 +32,8 @@ pub struct Config {
     pub backend: Backend,
     /// Where daily notes live, `journal/2026-11-24.md`.
     pub journal: String,
+    /// The compute service's base URL (docs/dev/computations.md section 4.3).
+    pub compute: Option<String>,
     /// A value katib did not understand, reported rather than guessed at.
     pub problem: Option<String>,
 }
@@ -40,6 +44,7 @@ impl Default for Config {
             sync: false,
             backend: Backend::Git,
             journal: JOURNAL.to_owned(),
+            compute: None,
             problem: None,
         }
     }
@@ -104,6 +109,10 @@ impl Config {
                         config.journal = folder.to_owned();
                     }
                 }
+                ("compute", "url") => match crate::compute::check_url(value) {
+                    Ok(url) => config.compute = Some(url),
+                    Err(e) => config.problem = Some(e),
+                },
                 ("objects", "backend") => {
                     config.backend = match value {
                         "git" => Backend::Git,
@@ -189,6 +198,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_the_compute_url() {
+        let c = Config::parse("[compute]\nurl = \"http://127.0.0.1:8765/\"\n");
+        assert_eq!(c.compute.as_deref(), Some("http://127.0.0.1:8765"));
+        let bad = Config::parse("[compute]\nurl = \"http://c.example.com\"\n");
+        assert_eq!(bad.compute, None);
+        assert!(bad.problem.is_some_and(|p| p.contains("https")));
+    }
+
+    #[test]
     fn reads_the_two_keys() {
         let c = Config::parse("# vault\nsync = true # on\n\n[objects]\nbackend = \"lfs\"\n");
         assert_eq!((c.sync, c.backend, c.problem), (true, Backend::Lfs, None));
@@ -241,9 +259,23 @@ mod tests {
             sync: true,
             backend: Backend::Lfs,
             journal: "days \"q\"".into(),
+            compute: None,
             problem: None,
         };
         config.write(&vault).unwrap();
         assert_eq!(Config::read(&vault), config);
+        // The settings dialog does not edit the compute URL; a write keeps it.
+        let path = dir.0.join(".katib/config.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{text}\n[compute]\nurl = \"http://localhost:8765\"\n"),
+        )
+        .unwrap();
+        config.write(&vault).unwrap();
+        assert_eq!(
+            Config::read(&vault).compute.as_deref(),
+            Some("http://localhost:8765")
+        );
     }
 }

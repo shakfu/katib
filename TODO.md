@@ -4,11 +4,32 @@
 
 ## High
 
+### Quarto and q2 (design: docs/dev/computations.md)
+
+Rule: do not re-implement Quarto in katib. Quarto renders; q2 (https://github.com/quarto-dev/q2) is the candidate engine for turning markdown into live mode.
+
+- [ ] Decide: q2 for slide structure only (narrow), or q2's parser (`pampa`) as live mode's whole markdown engine in place of pulldown-cmark (broad)
+- [ ] q2 spike: build `pampa` from katib as a git dependency on stable Rust (q2 pins nightly); parse a 32 KiB note with source locations (`parse_qmd(input, include_resolved_locations)`); time it against pulldown-cmark's 0.20 ms and the 8 ms frame; check whether `quarto-core`'s `build_reveal_slides` can be used without the rest of `quarto-core`
+- [ ] WebView spike: a gpui-kit `WebView` (`gpui-webview`, `wry`) beside the note, outside gpui-shell, on Linux, macOS and Windows, showing a Reveal.js preview that Quarto renders on save (local or service cascade)
+- [ ] Slide breaks in live mode, from q2's slide builder; blocked on the decision and the q2 spike
+- [ ] Run the compute features in the window: `make dev`, `make serve-image`; Insert query form (selects in a dialog, Escape), clicking an output to edit, "dev mode" in the status bar, the stub stopping on quit
+
 ## Medium
 
 ### Quarto
 
-- [ ] Add query objects: Since katib also aims to be easy to use for non-technical users, there should be an an 'insert' menu which inserts query objects which are rendered when the caret is no on the same line as them. For example, and this could be a simple python call: `abc.profitloss_table(year=2026)` renders this table in the document. This is typical of quarto code blocks.
+- [x] Add query objects: Since katib also aims to be easy to use for non-technical users, there should be an an 'insert' menu which inserts query objects which are rendered when the caret is no on the same line as them. For example, and this could be a simple python call: `abc.profitloss_table(year=2026)` renders this table in the document. This is typical of quarto code blocks.
+- [ ] Plain export runs Lua filters a note's front matter names, as the user (since 0.2.0): refuse `filters:` in a plain export, or render it in the container when a service is configured
+- [ ] Move the render cascade choice (local quarto, else service) from `app/export.rs` into `katib-core` with a test; say in `ExportError::NoQuarto` that a vault can name a compute service
+- [ ] Committed outputs: an `.ipynb` record beside each note, so GitHub and machines without the service show results
+- [ ] Each output's "as of" time and a refresh control (computations.md 5.2)
+- [ ] "Run cells" for plain cells on a service that allows them
+- [ ] One line in computations.md section 7: a `str` parameter without choices passes any text to the package's code
+- [ ] Production service: a warm kernel pool, a token per user, blocking network egress from the container
+- [ ] Key `compute.key` by service host, not one token per machine
+- [ ] Bundle `compute-stub/stub.py` with an installed katib; today dev mode finds it at a path compiled in from the repo
+- [ ] R plots (PNG from IRkernel and the `Rscript` runner) are untested
+- [ ] Quiet the dev stub's request log in `cargo test`
 
 ### Appearances
 

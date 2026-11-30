@@ -4,6 +4,11 @@
 //! blank line. The segment holding the caret is emitted as raw lines, so its
 //! markdown syntax is visible and leaf bytes equal source bytes. Other segments
 //! are formatted; their leaves map back to the source piecewise.
+//!
+//! A Quarto code cell off the caret draws by its kind (`katib_core::compute`):
+//! a setup cell is hidden, a query cell with outputs draws only its outputs,
+//! and any other cell draws its code, then its outputs. Output leaves map to
+//! no source byte; the caret reaching one goes to the cell's start.
 
 use std::ops::Range;
 
@@ -11,6 +16,7 @@ use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, ImageNode, InlineNode, LinkMark, Paragraph, Table, TextMark,
 };
 use katib_core::LinkKind;
+use katib_core::compute::{self, Cell, CellKind, Output, Record};
 use katib_core::md::{self, Align, Kind, Node};
 
 /// Where one keyed leaf's bytes come from in the source.
@@ -69,6 +75,8 @@ pub struct Projection {
     pub segments: Vec<Segment>,
     /// Every leaf, in document order.
     pub leaves: Vec<LeafMap>,
+    /// The keys of leaves drawing a code cell's outputs; they show no source.
+    pub outputs: Vec<u64>,
 }
 
 impl Projection {
@@ -95,7 +103,13 @@ fn holds(source: &Range<usize>, head: Option<usize>) -> bool {
 /// Project `text` with the caret at byte `head`; `None` (the editor is not
 /// focused) draws every block formatted.
 pub fn project(text: &str, head: Option<usize>) -> Projection {
+    project_with(text, head, None)
+}
+
+/// `project`, drawing code cells with their outputs from `record`.
+pub fn project_with(text: &str, head: Option<usize>, record: Option<&Record>) -> Projection {
     let root = md::parse(text);
+    let cells = compute::cells(&root);
     let mut out = Projection::default();
     let mut keys = 0u64;
     for (source, nodes) in segments(text, &root) {
@@ -118,11 +132,18 @@ pub fn project(text: &str, head: Option<usize>) -> Projection {
                 text,
                 keys: &mut keys,
                 leaves: &mut out.leaves,
+                outputs: &mut out.outputs,
             };
             nodes
                 .iter()
-                .map(|n| cx.block(n))
+                .map(
+                    |n| match cells.iter().find(|c| c.range.start == n.range.start) {
+                        Some(cell) => cx.cell(n, cell, record),
+                        None => cx.block(n).map(|b| vec![b]),
+                    },
+                )
                 .collect::<Option<Vec<_>>>()
+                .map(|blocks| blocks.concat())
         };
         let (blocks, raw) = match formatted {
             Some(blocks) => (blocks, false),
@@ -270,6 +291,7 @@ struct Cx<'a> {
     text: &'a str,
     keys: &'a mut u64,
     leaves: &'a mut Vec<LeafMap>,
+    outputs: &'a mut Vec<u64>,
 }
 
 /// A paragraph under construction: its rendered text length and its runs.
@@ -360,6 +382,84 @@ impl Cx<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// A code cell, drawn by its kind with its outputs, if `record` has them.
+    fn cell(
+        &mut self,
+        node: &Node,
+        cell: &Cell,
+        record: Option<&Record>,
+    ) -> Option<Vec<BlockNode>> {
+        let outputs = record.and_then(|r| r.outputs(&cell.code, cell.occurrence));
+        Some(match (cell.kind, outputs) {
+            (CellKind::Setup, _) => Vec::new(),
+            (CellKind::Query, Some(outputs)) => self.outputs(outputs, &node.range),
+            (_, outputs) => {
+                let mut blocks = vec![self.block(node)?];
+                blocks.extend(self.outputs(outputs.unwrap_or_default(), &node.range));
+                blocks
+            }
+        })
+    }
+
+    /// Blocks for a cell's outputs. Their leaves stand for the cell's `source`
+    /// and show none of its bytes.
+    fn outputs(&mut self, outputs: &[Output], source: &Range<usize>) -> Vec<BlockNode> {
+        let first = self.leaves.len();
+        let mut blocks = Vec::new();
+        for output in outputs {
+            match output {
+                Output::Markdown(text) => {
+                    let mut cx = Cx {
+                        text,
+                        keys: &mut *self.keys,
+                        leaves: &mut *self.leaves,
+                        outputs: &mut *self.outputs,
+                    };
+                    for node in md::parse(text) {
+                        let block = cx.block(&node);
+                        blocks.push(
+                            block.unwrap_or_else(|| cx.code(text[node.range.clone()].to_owned())),
+                        );
+                    }
+                }
+                Output::Image(path) => {
+                    let key = self.key();
+                    let mut inline = Inline {
+                        para: Paragraph::default(),
+                        len: 0,
+                        pieces: Vec::new(),
+                    };
+                    push_image(&mut inline, path, "");
+                    self.leaves.push(LeafMap {
+                        key,
+                        pieces: Vec::new(),
+                        source: source.clone(),
+                    });
+                    blocks.push(BlockNode::Paragraph(inline.para.with_leaf_key(key)));
+                }
+                Output::Text(text) => blocks.push(self.code(text.trim_end().to_owned())),
+                Output::Error(text) => blocks.push(self.code(format!("Error: {text}"))),
+            }
+        }
+        for leaf in &mut self.leaves[first..] {
+            leaf.pieces.clear();
+            leaf.source = source.clone();
+            self.outputs.push(leaf.key);
+        }
+        blocks
+    }
+
+    /// A code block of `text` with a leaf of its own; the caller maps the leaf.
+    fn code(&mut self, text: String) -> BlockNode {
+        let key = self.key();
+        self.leaves.push(LeafMap {
+            key,
+            pieces: Vec::new(),
+            source: 0..0,
+        });
+        BlockNode::CodeBlock(CodeBlock::from_code(text, None::<String>).with_leaf_key(key))
     }
 
     fn paragraph(&mut self, node: &Node) -> Paragraph {
@@ -734,6 +834,99 @@ mod tests {
         assert_eq!(shown, [false, false]);
         // With the caret in the heading, the heading shows its markdown.
         assert!(project(text, Some(0)).segments[0].raw);
+    }
+
+    /// A record from a response holding `cells` as (code, outputs).
+    fn record(cells: &[(&str, &[Output])]) -> Record {
+        // Markdown and text outputs write no file; the vault only satisfies the signature.
+        let dir = std::env::temp_dir().join(format!("katib-test-project-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = katib_core::Vault::open(&dir).unwrap();
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|(code, outputs)| {
+                let outputs: Vec<_> = outputs
+                    .iter()
+                    .map(|o| match o {
+                        Output::Markdown(m) => serde_json::json!({"output_type": "execute_result", "data": {"text/markdown": m}}),
+                        Output::Text(s) => serde_json::json!({"output_type": "stream", "text": s}),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                serde_json::json!({"cell_type": "code", "source": code, "outputs": outputs})
+            })
+            .collect();
+        let ipynb = serde_json::json!({"cells": cells}).to_string();
+        let record = katib_core::compute::read_record(&vault, &ipynb).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        record
+    }
+
+    const BOARD: &str = "x\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n";
+
+    /// The blocks drawn, without blank lines.
+    fn blocks(p: &Projection) -> Vec<String> {
+        p.segments
+            .iter()
+            .filter(|s| !s.source.is_empty())
+            .flat_map(|s| &s.blocks)
+            .map(|b| match b {
+                BlockNode::Paragraph(_) => "paragraph".into(),
+                BlockNode::Table(_) => "table".into(),
+                BlockNode::CodeBlock(c) => format!("code {:?}", c.code().trim_end()),
+                other => format!("{other:?}").chars().take(12).collect(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn code_cells_draw_by_kind_with_their_outputs() {
+        let table = Output::Markdown("| a |\n|---|\n| 1 |".into());
+        let r = record(&[
+            ("#| include: false\nfrom acme import company\n", &[]),
+            ("company.pl(year=2026)\n", std::slice::from_ref(&table)),
+            ("print(1)\n", &[Output::Text("1\n".into())]),
+        ]);
+        let p = project_with(BOARD, Some(0), Some(&r));
+        // The setup cell is hidden; the query cell is its table; the plain cell is code, then output.
+        assert_eq!(
+            blocks(&p),
+            ["paragraph", "table", "code \"print(1)\"", "code \"1\""]
+        );
+        // Output leaves show no source byte; reaching one goes to the cell's start.
+        let query = BOARD.find("```{python}\ncompany").unwrap();
+        let cells: Vec<_> = p
+            .leaves
+            .iter()
+            .filter(|l| l.source.start == query)
+            .collect();
+        assert_eq!(cells.len(), 2, "a leaf per table cell: head and body");
+        assert!(cells.iter().all(|l| p.outputs.contains(&l.key)));
+        // The plain cell's code is not an output; its printed text is.
+        assert_eq!(p.outputs.len(), 3);
+        assert!(cells.iter().all(|l| l.pieces.is_empty()));
+        assert_eq!(cells[0].to_source(0), query);
+        assert_eq!(cells[0].to_leaf(query + 3), None);
+        // With the caret in it, the query cell shows its code.
+        let raw = project_with(BOARD, Some(query + 2), Some(&r));
+        assert!(blocks(&raw).contains(&"paragraph".to_string()));
+        assert!(!blocks(&raw).contains(&"table".to_string()));
+    }
+
+    #[test]
+    fn without_outputs_a_query_cell_shows_its_code() {
+        let p = project_with(BOARD, Some(0), None);
+        assert_eq!(
+            blocks(&p),
+            [
+                "paragraph",
+                "code \"company.pl(year=2026)\"",
+                "code \"print(1)\""
+            ]
+        );
+        // An edited cell matches no output.
+        let r = record(&[("company.pl(year=2025)\n", &[Output::Text("old".into())])]);
+        assert_eq!(blocks(&project_with(BOARD, Some(0), Some(&r))), blocks(&p));
     }
 
     #[test]

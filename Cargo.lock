@@ -3835,6 +3835,8 @@ dependencies = [
  "katib-sync",
  "lsp-types",
  "notify",
+ "reqwest",
+ "tokio",
 ]
 
 [[package]]
@@ -3857,8 +3859,10 @@ dependencies = [
 name = "katib-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "pulldown-cmark",
  "rusqlite",
+ "serde_json",
  "sha2 0.11.1",
 ]
 
@@ -3868,6 +3872,7 @@ version = "0.2.0"
 dependencies = [
  "gpui-kit",
  "katib-core",
+ "serde_json",
  "unicode-segmentation",
 ]
 

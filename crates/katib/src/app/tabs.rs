@@ -222,6 +222,7 @@ impl Katib {
                 }
                 PaneEvent::OpenLink(link) => this.follow(link.clone(), window, cx),
                 PaneEvent::Error(message) => notify_error(window, cx, message.clone()),
+                PaneEvent::EditQuery(cell) => this.open_query(Some(cell.clone()), window, cx),
                 PaneEvent::Close => {
                     if let Some(ix) = this.tabs.iter().position(|t| t.pane == *pane) {
                         this.remove_tab(ix, window, cx);

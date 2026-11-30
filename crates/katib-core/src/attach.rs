@@ -131,7 +131,7 @@ pub fn store_file(vault: &Vault, source: &Path) -> Result<String, AttachError> {
 }
 
 /// `write_atomic` for bytes.
-fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(

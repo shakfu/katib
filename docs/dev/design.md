@@ -347,4 +347,6 @@ Daily notes are `<journal folder>/<YYYY-MM-DD>.md`, `journal/` by default; cmd-s
 
 - **One vault or several** open at once. As built: one window, one vault; "Open Vault..." replaces the window. The last vault is kept in `dirs::config_dir()/katib/last-vault`.
 
+- **Computations.** Query cells run on a compute service: [computations.md](computations.md). Plugins are deferred: [plugins.md](plugins.md).
+
 - **Encryption of the remote.** Out of scope now. If needed, `git-crypt` or an encrypted object store, not katib code.

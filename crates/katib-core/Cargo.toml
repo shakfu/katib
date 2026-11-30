@@ -8,3 +8,6 @@ license.workspace = true
 pulldown-cmark.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
+# Decodes PNG outputs of a compute service; the version reqwest pulls in elsewhere.
+base64 = "0.22"
+serde_json = "1"

@@ -1,0 +1,15 @@
+# The compute stub's Python dependencies, for `make venv` (docs/dev/computations.md 4.4).
+# The stub runs with the standard library alone; these give it Jupyter kernels.
+[project]
+name = "katib-compute-stub"
+version = "0.1.0"
+description = "A stub compute service for katib development"
+requires-python = ">=3.11"
+dependencies = [
+    "jupyter-client>=7.4",
+    "ipykernel>=6.17",
+]
+
+[tool.uv]
+# A script folder, not a package to build.
+package = false

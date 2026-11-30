@@ -1,5 +1,6 @@
-//! One open note: its two editors, autosave, draft recovery and conflicts.
-//! The write rules are design.md section 4.4.
+//! One open note: its two editors, autosave, draft recovery, conflicts, and
+//! the outputs of its code cells. The write rules are design.md section 4.4;
+//! computation is docs/dev/computations.md.
 
 use std::{
     cell::RefCell,
@@ -17,8 +18,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use katib_core::{Entry, Index, Link, SaveError, Vault, attach, autosave_due, save_guarded};
+use katib_core::{
+    Entry, Index, Link, SaveError, Vault, attach, autosave_due, compute, config::Config,
+    save_guarded,
+};
 use katib_editor::{EditorEvent, LiveEditor};
+
+use crate::compute::Service;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -45,6 +51,8 @@ pub enum PaneEvent {
     Close,
     /// Something failed that the user should hear about.
     Error(String),
+    /// A query cell's output was clicked: edit its call in the form.
+    EditQuery(compute::Cell),
 }
 
 pub struct NotePane {
@@ -62,7 +70,19 @@ pub struct NotePane {
     dirty_since: Option<Instant>,
     last_change: Instant,
     save_scheduled: bool,
+    /// The vault's compute service, or the dev stub; `None` runs no cells.
+    service: Option<Service>,
+    /// The notebook last sent; a response to an older one is dropped.
+    sent: Option<String>,
+    compute: Compute,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Compute {
+    Idle,
+    Running,
+    Failed(String),
 }
 
 impl EventEmitter<PaneEvent> for NotePane {}
@@ -109,6 +129,7 @@ impl NotePane {
                             this.attach_bytes(bytes.clone(), format!("pasted.{ext}"), window, cx)
                         }
                         EditorEvent::PasteFiles(paths) => this.attach_files(paths, window, cx),
+                        EditorEvent::OutputClicked(at) => this.output_clicked(*at, window, cx),
                     }
                 }),
                 cx.subscribe(&raw, |this, _, event: &InputEvent, cx| {
@@ -117,7 +138,13 @@ impl NotePane {
                     }
                 }),
             ];
-        Self {
+        let service = Service::for_vault(Config::read(&vault).compute);
+        if service.is_some()
+            && let Some(record) = compute::load(&vault, &entry.id)
+        {
+            live.update(cx, |e, cx| e.set_record(Some(Rc::new(record)), cx));
+        }
+        let mut pane = Self {
             vault,
             index,
             entry,
@@ -130,8 +157,136 @@ impl NotePane {
             dirty_since: None,
             last_change: Instant::now(),
             save_scheduled: false,
+            service,
+            sent: None,
+            compute: Compute::Idle,
             _subscriptions: subscriptions,
+        };
+        // Cached outputs show at once; the run refreshes them.
+        pane.run_cells(cx);
+        pane
+    }
+
+    /// The vault's compute service, or the dev stub.
+    pub fn service(&self) -> Option<&Service> {
+        self.service.as_ref()
+    }
+
+    /// A query cell opens in the form; any other cell takes the caret, to show its code.
+    fn output_clicked(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let cell = compute::note_cells(&text)
+            .into_iter()
+            .find(|c| c.range.start == at);
+        match cell {
+            Some(cell) if cell.kind == compute::CellKind::Query => {
+                cx.emit(PaneEvent::EditQuery(cell))
+            }
+            _ => self.go_to(at, window, cx),
         }
+    }
+
+    /// Insert a query cell calling `code` on `object` at the caret.
+    pub fn insert_query(
+        &mut self,
+        object: &compute::query::Object,
+        code: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, caret) = compute::query::insert(&self.text(cx), self.head(cx), object, code);
+        self.replace_text(&text, caret, window, cx);
+    }
+
+    /// Replace the call in the query cell at `cell`, if it still holds `was`.
+    pub fn replace_query(
+        &mut self,
+        cell: std::ops::Range<usize>,
+        was: &str,
+        object: &compute::query::Object,
+        code: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let text = self.text(cx);
+        let current = compute::note_cells(&text)
+            .into_iter()
+            .find(|c| c.range == cell && c.code == was);
+        if current.is_none() {
+            return Err("The cell changed while the form was open; nothing was written.".into());
+        }
+        let (text, caret) = compute::query::replace(&text, cell, object, code);
+        self.replace_text(&text, caret, window, cx);
+        Ok(())
+    }
+
+    /// Replace the buffer as one undoable edit, which saves as typing does.
+    fn replace_text(
+        &mut self,
+        text: &str,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.mode {
+            Mode::Live => self.live.update(cx, |e, cx| e.replace_all(text, caret, cx)),
+            Mode::Raw => self.raw.update(cx, |s, cx| {
+                s.replace_all(text.to_owned(), window, cx);
+                s.set_selected_range(caret..caret, cx);
+            }),
+        }
+        self.changed(cx);
+    }
+
+    /// Send the note's code cells to the compute service, unless they are what was last sent.
+    /// Only notes whose cells are all setup or query cells run unasked; in dev mode, any.
+    fn run_cells(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        let cells = compute::note_cells(&self.text(cx));
+        let runnable = if service.is_dev() {
+            cells.iter().any(|c| compute::runs(&c.lang))
+        } else {
+            compute::auto_runs(&cells)
+        };
+        if !runnable {
+            return;
+        }
+        let notebook = compute::notebook(&cells);
+        if self.sent.as_ref() == Some(&notebook) {
+            return;
+        }
+        self.sent = Some(notebook.clone());
+        self.compute = Compute::Running;
+        let (vault, id) = (self.vault.clone(), self.entry.id.clone());
+        let sent = notebook.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let (url, token) = service.endpoint()?;
+                    let ipynb = crate::compute::run(&url, token.as_deref(), sent)?;
+                    let record = compute::read_record(&vault, &ipynb)?;
+                    compute::store(&vault, &id, &ipynb).map_err(|e| e.to_string())?;
+                    Ok::<_, String>(record)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sent.as_ref() != Some(&notebook) {
+                    return;
+                }
+                this.compute = match result {
+                    Ok(record) => {
+                        this.live
+                            .update(cx, |e, cx| e.set_record(Some(Rc::new(record)), cx));
+                        Compute::Idle
+                    }
+                    Err(e) => Compute::Failed(e),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Whether the file holds the buffer, so a commit would not catch a half-saved edit.
@@ -183,12 +338,22 @@ impl NotePane {
 
     /// One line for the status bar.
     pub fn status(&self) -> String {
-        match &self.state {
+        let save = match &self.state {
             State::Saved => "saved".into(),
             State::Unsaved => "unsaved".into(),
             State::Conflict { disk: Some(_) } => "changed on disk; not saving".into(),
             State::Conflict { disk: None } => "deleted on disk; not saving".into(),
             State::Failed(e) => format!("save failed: {e}"),
+        };
+        let save = match &self.compute {
+            Compute::Idle => save,
+            Compute::Running => format!("{save}; running cells"),
+            Compute::Failed(e) => format!("{save}; cells failed: {e}"),
+        };
+        if self.service.as_ref().is_some_and(Service::is_dev) {
+            format!("{save}; dev mode, cells run on this machine")
+        } else {
+            save
         }
     }
 
@@ -385,6 +550,7 @@ impl NotePane {
                 self.dirty_since = None;
                 self.state = State::Saved;
                 cx.emit(PaneEvent::Saved);
+                self.run_cells(cx);
                 true
             }
             Err(e) => {
@@ -419,6 +585,7 @@ impl NotePane {
                 self.set_buffer(text, window, cx);
                 self.base = disk;
                 self.state = State::Saved;
+                self.run_cells(cx);
             }
             _ => {
                 if self.dirty_since.is_none() {

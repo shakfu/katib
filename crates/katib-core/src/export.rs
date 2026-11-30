@@ -7,6 +7,10 @@
 //! to go. Quarto runs from the staged note's folder, since an embedded HTML
 //! render fails from any other.
 //!
+//! With a compute service, an export shows what live mode shows: the cached
+//! outputs of the note's Python and R cells replace or follow them as markdown, and
+//! the setup cell is dropped (docs/dev/computations.md section 8).
+//!
 //! A plain export runs no code: the staged front matter names the markdown
 //! engine and drops `jupyter` and `knitr`, each of which starts its engine
 //! even with no cells, and which Quarto's `-M` does not override. Code cells
@@ -22,8 +26,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::Engine as _;
+
 use crate::{
-    Index, IndexError, LinkKind, Target, Vault, VaultError, front,
+    Index, IndexError, LinkKind, Target, Vault, VaultError,
+    compute::{self, CellKind, Output, Record},
+    front,
     manage::label_span,
     md,
     note::{parse, slug},
@@ -45,10 +53,20 @@ pub enum Format {
     Docx,
     Epub,
     Gfm,
+    Revealjs,
+    Pptx,
 }
 
 impl Format {
-    pub const ALL: [Self; 5] = [Self::Html, Self::Pdf, Self::Docx, Self::Epub, Self::Gfm];
+    pub const ALL: [Self; 7] = [
+        Self::Html,
+        Self::Pdf,
+        Self::Docx,
+        Self::Epub,
+        Self::Gfm,
+        Self::Revealjs,
+        Self::Pptx,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -57,19 +75,28 @@ impl Format {
             Self::Docx => "Word",
             Self::Epub => "EPUB",
             Self::Gfm => "GitHub markdown",
+            Self::Revealjs => "Slides (HTML)",
+            Self::Pptx => "PowerPoint",
         }
     }
 
     /// Quarto's `--to`. `typst` writes a PDF, with Typst bundled in Quarto;
     /// `typst-pdf` would too, but ignores the note's `format: typst` options.
-    fn to(self) -> &'static str {
+    pub fn to(self) -> &'static str {
         match self {
             Self::Html => "html",
             Self::Pdf => "typst",
             Self::Docx => "docx",
             Self::Epub => "epub",
             Self::Gfm => "gfm",
+            Self::Revealjs => "revealjs",
+            Self::Pptx => "pptx",
         }
+    }
+
+    /// Whether the output is one HTML file with its images and scripts inside.
+    fn embeds(self) -> bool {
+        matches!(self, Self::Html | Self::Revealjs)
     }
 
     pub fn ext(self) -> &'static str {
@@ -79,6 +106,8 @@ impl Format {
             Self::Docx => "docx",
             Self::Epub => "epub",
             Self::Gfm => "md",
+            Self::Revealjs => "html",
+            Self::Pptx => "pptx",
         }
     }
 }
@@ -97,6 +126,8 @@ pub enum ExportError {
     Variable(String),
     /// A GitHub export refused to write to this folder, for the reason given.
     Destination(PathBuf, &'static str),
+    /// The compute service failed, or the note's query results are not ready.
+    Compute(String),
 }
 
 impl fmt::Display for ExportError {
@@ -111,6 +142,7 @@ impl fmt::Display for ExportError {
             Self::Cancelled => write!(f, "cancelled"),
             Self::Variable(e) => write!(f, "{e}"),
             Self::Destination(p, why) => write!(f, "{} {why}", p.display()),
+            Self::Compute(e) => write!(f, "{e}"),
         }
     }
 }
@@ -345,34 +377,14 @@ pub fn render(
 ) -> Result<PathBuf, ExportError> {
     let quarto = find_quarto().ok_or(ExportError::NoQuarto)?;
     let cwd = staged.input.parent().unwrap_or(&staged.dir);
-    let stem = staged
-        .input
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let output = format!("{stem}.{}", format.ext());
-    let text = if execute {
-        staged.text.clone()
-    } else {
-        plain(&staged.text)
-    };
-    fs::write(&staged.input, text).map_err(|e| ExportError::Io(staged.input.clone(), e))?;
-    let defaults = staged.dir.join(DEFAULTS);
-    if let Some(yaml) = &staged.defaults {
-        // Here too an engine key starts its engine, whatever the note says.
-        let yaml = if execute {
-            yaml.clone()
-        } else {
-            without_engines(yaml)
-        };
-        fs::write(&defaults, yaml).map_err(|e| ExportError::Io(defaults.clone(), e))?;
-    }
+    let output = staged.output(format);
+    let defaults = staged.write_inputs(execute)?;
     let mut cmd = Command::new(quarto);
     cmd.current_dir(cwd)
         .arg("render")
         .arg(staged.input.file_name().unwrap_or_default())
         .args(["--to", format.to(), "--output", &output]);
-    if format == Format::Html {
+    if format.embeds() {
         cmd.arg("--embed-resources");
     }
     if execute {
@@ -398,6 +410,138 @@ pub fn render(
         fs::copy(&from, &to).map_err(|e| ExportError::Io(from, e))?;
     }
     Ok(to)
+}
+
+/// The request body for a compute service's `/v1/render`: the staged folder, plain, as
+/// JSON with base64 file contents, and what to render it to.
+pub fn bundle(staged: &Staged, format: Format) -> Result<String, ExportError> {
+    let defaults = staged.write_inputs(false)?;
+    let rel = |p: &Path| {
+        p.strip_prefix(&staged.dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut files = serde_json::Map::new();
+    let mut dirs = vec![staged.dir.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| ExportError::Io(dir.clone(), e))? {
+            let path = entry.map_err(|e| ExportError::Io(dir.clone(), e))?.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = fs::read(&path).map_err(|e| ExportError::Io(path.clone(), e))?;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                files.insert(rel(&path), encoded.into());
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "input": rel(&staged.input),
+        "to": format.to(),
+        "output": staged.output(format),
+        "embed_resources": format.embeds(),
+        "metadata_file": staged.defaults.as_ref().map(|_| rel(&defaults)),
+        "files": files,
+    })
+    .to_string())
+}
+
+/// Write a file a compute service rendered to `.katib/out/<id>.<ext>`.
+pub fn save(staged: &Staged, format: Format, bytes: &[u8]) -> Result<PathBuf, ExportError> {
+    let to = staged.out.with_added_extension(format.ext());
+    crate::attach::write_bytes(&to, bytes).map_err(|e| ExportError::Io(to.clone(), e))?;
+    Ok(to)
+}
+
+impl Staged {
+    /// The output's file name, beside the staged note.
+    fn output(&self, format: Format) -> String {
+        let stem = self.input.file_stem().unwrap_or_default().to_string_lossy();
+        format!("{stem}.{}", format.ext())
+    }
+
+    /// Write the staged note, plain unless `execute`, and the vault's Quarto defaults.
+    /// Returns where the defaults go.
+    fn write_inputs(&self, execute: bool) -> Result<PathBuf, ExportError> {
+        let text = if execute {
+            self.text.clone()
+        } else {
+            plain(&self.text)
+        };
+        fs::write(&self.input, text).map_err(|e| ExportError::Io(self.input.clone(), e))?;
+        let defaults = self.dir.join(DEFAULTS);
+        if let Some(yaml) = &self.defaults {
+            // Here too an engine key starts its engine, whatever the note says.
+            let yaml = if execute {
+                yaml.clone()
+            } else {
+                without_engines(yaml)
+            };
+            fs::write(&defaults, yaml).map_err(|e| ExportError::Io(defaults.clone(), e))?;
+        }
+        Ok(defaults)
+    }
+
+    /// Put `record`'s outputs in the staged note, as live mode shows them: a query cell
+    /// becomes its outputs, another cell is followed by them, and the setup cell goes.
+    /// Refused if a query cell has no output yet, since the export would show its code.
+    pub fn with_outputs(&mut self, vault: &Vault, record: &Record) -> Result<(), ExportError> {
+        let mut text = self.text.clone();
+        for cell in compute::note_cells(&self.text).iter().rev() {
+            if !compute::runs(&cell.lang) {
+                continue;
+            }
+            let outputs = record.outputs(&cell.code, cell.occurrence);
+            let new = match (cell.kind, outputs) {
+                (CellKind::Setup, _) => String::new(),
+                (CellKind::Query, None) => {
+                    return Err(ExportError::Compute(
+                        "The query results are not ready; export again when the status bar no \
+                         longer says \"running cells\"."
+                            .into(),
+                    ));
+                }
+                (CellKind::Query, Some(o)) => self.outputs_markdown(vault, o)?,
+                (CellKind::Plain, Some(o)) => format!(
+                    "{}\n\n{}",
+                    &self.text[cell.range.clone()],
+                    self.outputs_markdown(vault, o)?
+                ),
+                (CellKind::Plain, None) => continue,
+            };
+            text.replace_range(cell.range.clone(), &new);
+        }
+        self.text = text;
+        Ok(())
+    }
+
+    /// Outputs as markdown; images are copied beside the staged note.
+    fn outputs_markdown(&self, vault: &Vault, outputs: &[Output]) -> Result<String, ExportError> {
+        let folder = self.input.parent().unwrap_or(&self.dir);
+        let fenced = |text: &str| {
+            let fence = if text.contains("```") { "~~~~" } else { "```" };
+            format!("{fence}\n{}\n{fence}", text.trim_end())
+        };
+        let mut parts = Vec::new();
+        for output in outputs {
+            parts.push(match output {
+                Output::Markdown(m) => m.trim_end().to_owned(),
+                Output::Image(path) => {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let from = vault.root().join(path.trim_start_matches('/'));
+                    let to = folder.join("_katib").join(name);
+                    fs::create_dir_all(to.parent().unwrap_or(folder))
+                        .map_err(|e| ExportError::Io(to.clone(), e))?;
+                    fs::copy(&from, &to).map_err(|e| ExportError::Io(from.clone(), e))?;
+                    format!("![](_katib/{name})")
+                }
+                Output::Text(t) => fenced(t),
+                Output::Error(e) => fenced(&format!("Error: {e}")),
+            });
+        }
+        Ok(parts.join("\n\n"))
+    }
 }
 
 /// `text` with front matter that makes Quarto run none of its code.
@@ -607,6 +751,113 @@ mod tests {
         let dir = staged.dir.clone();
         drop(staged);
         assert!(!dir.exists());
+    }
+
+    /// A record whose cells hold `outputs`, as a service's response would.
+    fn record(vault: &Vault, cells: &[(&str, serde_json::Value)]) -> Record {
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|(code, outputs)| serde_json::json!({"cell_type": "code", "source": code, "outputs": outputs}))
+            .collect();
+        compute::read_record(vault, &serde_json::json!({ "cells": cells }).to_string()).unwrap()
+    }
+
+    const BOARD: &str = "# Board\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n\nEnd.\n";
+
+    #[test]
+    fn an_export_shows_the_outputs_live_mode_shows() {
+        let (_d, vault, index) = setup("export-outputs", &[("n/board.md", BOARD)]);
+        let png = base64::engine::general_purpose::STANDARD.encode(b"PNG");
+        let r = record(
+            &vault,
+            &[
+                (
+                    "#| include: false\nfrom acme import company\n",
+                    serde_json::json!([]),
+                ),
+                (
+                    "company.pl(year=2026)\n",
+                    serde_json::json!([
+                        {"output_type": "execute_result", "data": {"text/markdown": "| a |\n|---|\n| 1 |\n"}},
+                        {"output_type": "display_data", "data": {"image/png": png}},
+                    ]),
+                ),
+                (
+                    "print(1)\n",
+                    serde_json::json!([{"output_type": "stream", "text": "1\n"}]),
+                ),
+            ],
+        );
+        let mut staged = stage(&vault, &index, "n/board").unwrap();
+        staged.with_outputs(&vault, &r).unwrap();
+        let image = r.outputs("company.pl(year=2026)\n", 0).unwrap()[1].clone();
+        let Output::Image(path) = image else {
+            panic!("an image")
+        };
+        let name = path.rsplit('/').next().unwrap();
+        assert_eq!(
+            staged.text,
+            format!(
+                "# Board\n\n\n\n| a |\n|---|\n| 1 |\n\n![](_katib/{name})\n\n```{{python}}\nprint(1)\n```\n\n```\n1\n```\n\nEnd.\n"
+            )
+        );
+        assert_eq!(
+            fs::read(staged.dir.join("n/_katib").join(name)).unwrap(),
+            b"PNG"
+        );
+    }
+
+    #[test]
+    fn an_export_waits_for_query_results() {
+        let (_d, vault, index) = setup("export-not-ready", &[("board.md", BOARD)]);
+        let stale = record(
+            &vault,
+            &[("company.pl(year=2025)\n", serde_json::json!([]))],
+        );
+        let mut staged = stage(&vault, &index, "board").unwrap();
+        let err = staged.with_outputs(&vault, &stale).unwrap_err();
+        assert!(err.to_string().contains("not ready"), "{err}");
+        assert_eq!(staged.text, BOARD);
+    }
+
+    #[test]
+    fn a_bundle_holds_the_plain_note_and_its_files() {
+        let (_d, vault, index) = setup(
+            "export-bundle",
+            &[
+                ("img/a.png", "png"),
+                ("n/note.md", "![x](../img/a.png)\n"),
+                (".katib/quarto.yml", "lang: de\njupyter: python3\n"),
+            ],
+        );
+        let staged = stage(&vault, &index, "n/note").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&bundle(&staged, Format::Pptx).unwrap()).unwrap();
+        assert_eq!(v["input"], "n/note.qmd");
+        assert_eq!(
+            (v["to"].as_str(), v["output"].as_str()),
+            (Some("pptx"), Some("note.pptx"))
+        );
+        assert_eq!(v["embed_resources"], false);
+        assert_eq!(v["metadata_file"], DEFAULTS);
+        let file = |p: &str| {
+            let b64 = v["files"][p]
+                .as_str()
+                .unwrap_or_else(|| panic!("{p} in {}", v["files"]));
+            String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(file("img/a.png"), "png");
+        assert!(file("n/note.qmd").starts_with("---\nengine: markdown\n---\n"));
+        assert!(!file(DEFAULTS).contains("jupyter"));
+        assert!(v["files"]["_quarto.yml"].is_string());
+        let saved = save(&staged, Format::Pptx, b"PK").unwrap();
+        assert_eq!(saved, vault.root().join(".katib/out/n/note.pptx"));
+        assert_eq!(fs::read(saved).unwrap(), b"PK");
     }
 
     #[test]
