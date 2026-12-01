@@ -3873,6 +3873,8 @@ dependencies = [
  "gpui-kit",
  "katib-core",
  "serde_json",
+ "syntect",
+ "two-face",
  "unicode-segmentation",
 ]
 

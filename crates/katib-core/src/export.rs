@@ -7,9 +7,8 @@
 //! to go. Quarto runs from the staged note's folder, since an embedded HTML
 //! render fails from any other.
 //!
-//! With a compute service, an export shows what live mode shows: the cached
-//! outputs of the note's Python and R cells replace or follow them as markdown, and
-//! the setup cell is dropped (docs/dev/computations.md section 8).
+//! With a compute service, an export shows what live mode shows: each cell's code
+//! and cached outputs, as its Quarto options say (docs/dev/computations.md section 8).
 //!
 //! A plain export runs no code: the staged front matter names the markdown
 //! engine and drops `jupyter` and `knitr`, each of which starts its engine
@@ -30,7 +29,7 @@ use base64::Engine as _;
 
 use crate::{
     Index, IndexError, LinkKind, Target, Vault, VaultError,
-    compute::{self, CellKind, Output, Record},
+    compute::{self, Output, Record},
     front,
     manage::label_span,
     md,
@@ -126,7 +125,7 @@ pub enum ExportError {
     Variable(String),
     /// A GitHub export refused to write to this folder, for the reason given.
     Destination(PathBuf, &'static str),
-    /// The compute service failed, or the note's query results are not ready.
+    /// The compute service failed, or the note's cell results are not ready.
     Compute(String),
 }
 
@@ -483,34 +482,29 @@ impl Staged {
         Ok(defaults)
     }
 
-    /// Put `record`'s outputs in the staged note, as live mode shows them: a query cell
-    /// becomes its outputs, another cell is followed by them, and the setup cell goes.
-    /// Refused if a query cell has no output yet, since the export would show its code.
+    /// Put `record`'s outputs in the staged note, as live mode shows them: each cell by its
+    /// options, so `include: false` drops it and `echo: false` leaves only its outputs.
+    /// Refused if a shown cell that runs has no output yet, since the export would lack it.
     pub fn with_outputs(&mut self, vault: &Vault, record: &Record) -> Result<(), ExportError> {
         let mut text = self.text.clone();
         for cell in compute::note_cells(&self.text).iter().rev() {
-            if !compute::runs(&cell.lang) {
-                continue;
+            let o = cell.options;
+            let mut parts = Vec::new();
+            if o.include && o.echo {
+                parts.push(self.text[cell.range.clone()].to_owned());
             }
-            let outputs = record.outputs(&cell.code, cell.occurrence);
-            let new = match (cell.kind, outputs) {
-                (CellKind::Setup, _) => String::new(),
-                (CellKind::Query, None) => {
+            if o.include && o.output && cell.executes() {
+                let Some(outputs) = record.outputs(&cell.code, cell.occurrence) else {
                     return Err(ExportError::Compute(
-                        "The query results are not ready; export again when the status bar no \
+                        "The cell results are not ready; export again when the status bar no \
                          longer says \"running cells\"."
                             .into(),
                     ));
-                }
-                (CellKind::Query, Some(o)) => self.outputs_markdown(vault, o)?,
-                (CellKind::Plain, Some(o)) => format!(
-                    "{}\n\n{}",
-                    &self.text[cell.range.clone()],
-                    self.outputs_markdown(vault, o)?
-                ),
-                (CellKind::Plain, None) => continue,
-            };
-            text.replace_range(cell.range.clone(), &new);
+                };
+                parts.push(self.outputs_markdown(vault, outputs)?);
+            }
+            parts.retain(|p| !p.is_empty());
+            text.replace_range(cell.range.clone(), &parts.join("\n\n"));
         }
         self.text = text;
         Ok(())
@@ -762,7 +756,7 @@ mod tests {
         compute::read_record(vault, &serde_json::json!({ "cells": cells }).to_string()).unwrap()
     }
 
-    const BOARD: &str = "# Board\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n\nEnd.\n";
+    const BOARD: &str = "# Board\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\n#| echo: false\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n\nEnd.\n";
 
     #[test]
     fn an_export_shows_the_outputs_live_mode_shows() {
@@ -776,7 +770,7 @@ mod tests {
                     serde_json::json!([]),
                 ),
                 (
-                    "company.pl(year=2026)\n",
+                    "#| echo: false\ncompany.pl(year=2026)\n",
                     serde_json::json!([
                         {"output_type": "execute_result", "data": {"text/markdown": "| a |\n|---|\n| 1 |\n"}},
                         {"output_type": "display_data", "data": {"image/png": png}},
@@ -790,7 +784,10 @@ mod tests {
         );
         let mut staged = stage(&vault, &index, "n/board").unwrap();
         staged.with_outputs(&vault, &r).unwrap();
-        let image = r.outputs("company.pl(year=2026)\n", 0).unwrap()[1].clone();
+        let image = r
+            .outputs("#| echo: false\ncompany.pl(year=2026)\n", 0)
+            .unwrap()[1]
+            .clone();
         let Output::Image(path) = image else {
             panic!("an image")
         };
@@ -808,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn an_export_waits_for_query_results() {
+    fn an_export_waits_for_cell_results() {
         let (_d, vault, index) = setup("export-not-ready", &[("board.md", BOARD)]);
         let stale = record(
             &vault,

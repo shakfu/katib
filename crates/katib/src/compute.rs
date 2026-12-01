@@ -156,11 +156,6 @@ pub fn run(url: &str, token: Option<&str>, ipynb: String) -> Result<String, Stri
     )?)
 }
 
-/// The service's catalog, as JSON. Blocks, as `run` does.
-pub fn catalog(url: &str, token: Option<&str>) -> Result<String, String> {
-    text(request(url, "/v1/catalog", token, None)?)
-}
-
 /// Render a bundle from `katib_core::export::bundle`; the rendered file. Blocks, as `run`
 /// does.
 pub fn render(url: &str, token: Option<&str>, bundle: String) -> Result<Vec<u8>, String> {
@@ -310,15 +305,6 @@ mod tests {
             matches!(&outputs[0], katib_core::compute::Output::Markdown(m) if m.contains("Operating profit")),
             "{outputs:?}"
         );
-        let listed =
-            katib_core::compute::query::parse_catalog(&catalog(&url, None).unwrap()).unwrap();
-        let company = &listed.objects[0];
-        assert_eq!(
-            (company.name.as_str(), company.module.as_str()),
-            ("company", "acme_reports")
-        );
-        assert!(company.methods.iter().any(|m| m.name == "profitloss"
-            && m.params[0].kind == katib_core::compute::query::ParamKind::Int));
         // Catalog-only: a note chooses arguments to catalog methods, nothing more.
         let setup = "```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n";
         for (cells, why) in [
@@ -419,7 +405,7 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("katib-test-render-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("n")).unwrap();
-        let note = "# Board\n\n```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n```{python}\ncompany.profitloss(year=2025)\n```\n";
+        let note = "# Board\n\n```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n```{python}\n#| echo: false\ncompany.profitloss(year=2025)\n```\n";
         std::fs::write(dir.join("n/board.md"), note).unwrap();
         let vault = katib_core::Vault::open(&dir).unwrap();
         let mut index = katib_core::Index::open(&vault).unwrap();
@@ -480,27 +466,21 @@ mod tests {
         }
     }
 
-    /// An R query written from the catalog, run, and an R call the service must refuse.
+    /// An R cell calling a catalog function, run, and R calls the service must refuse.
     /// Runs where the service has an R kernel, such as the container image.
     #[test]
-    fn r_queries_run_where_the_service_has_r() {
-        use katib_core::compute::{self, query};
+    fn r_cells_run_where_the_service_has_r() {
+        use katib_core::compute;
         let Some(stub) = Stub::start() else {
             return eprintln!("python3 not found; skipped");
         };
-        let listed = query::parse_catalog(&catalog(&stub.url, None).unwrap()).unwrap();
-        let Some(package) = listed.objects.iter().find(|o| o.language == "r") else {
+        // The stub lists an R package only where it has R; `json.dumps` spaces the pair so.
+        let catalog = text(request(&stub.url, "/v1/catalog", None, None).unwrap()).unwrap();
+        if !catalog.contains(r#""language": "r""#) {
             return eprintln!("the service has no R kernel; skipped");
-        };
-        let method = package
-            .methods
-            .iter()
-            .find(|m| m.name == "profitloss")
-            .unwrap();
-        let code = query::call(package, method, &["2025".into(), "m".into()]).unwrap();
-        let (note, _) = query::insert("# Board\n", 8, package, &code);
-        let cells = compute::note_cells(&note);
-        assert!(compute::auto_runs(&cells), "{note}");
+        }
+        let note = "# Board\n\n```{r}\n#| include: false\nlibrary(acmereports)\n```\n\n```{r}\nprofitloss(year = 2025, unit = \"m\")\n```\n";
+        let cells = compute::note_cells(note);
         let ipynb = run(&stub.url, None, compute::notebook(&cells)).unwrap();
         let dir = std::env::temp_dir().join(format!("katib-test-r-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -515,8 +495,7 @@ mod tests {
         let other =
             "```{r}\n#| include: false\nlibrary(acmereports)\n```\n\n```{r}\nsystem(\"id\")\n```\n";
         let cells = compute::note_cells(other);
-        // katib cannot tell `system` from a package's function; the service can.
-        assert!(compute::auto_runs(&cells));
+        // katib sends every cell; the service tells `system` from a package's function.
         let err = run(&stub.url, None, compute::notebook(&cells)).unwrap_err();
         assert!(
             err.contains("403") && err.contains("not a catalog function"),
@@ -577,7 +556,6 @@ mod tests {
         };
         let note = "```{python}\nx = 21\nx * 2\n```\n";
         let cells = katib_core::compute::note_cells(note);
-        assert!(!katib_core::compute::auto_runs(&cells), "a plain cell");
         let ipynb = run(&stub.url, None, katib_core::compute::notebook(&cells)).unwrap();
         assert!(ipynb.contains("\"42\""), "{ipynb}");
         drop(stub.child.stdin.take());

@@ -14,5 +14,7 @@ library(acmereports)
 ## Profit and loss
 
 ```{r}
+#| echo: false
 profitloss(year = 2026, unit = "m")
 ```
+

@@ -39,7 +39,6 @@ mod journal;
 mod links;
 mod manage;
 mod overview;
-mod query;
 mod settings;
 mod sidebar;
 mod sync;
@@ -79,7 +78,6 @@ actions!(
         BrokenLinks,
         OpenTasks,
         EditTags,
-        InsertQuery,
         BrowseTags,
         ShowOverview,
         ToggleAgent,
@@ -165,7 +163,6 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Rename or Move...", RenameNote),
             MenuItem::action("Delete...", DeleteNote),
             MenuItem::action("Edit Tags...", EditTags),
-            MenuItem::action("Insert Query...", InsertQuery),
             MenuItem::action("Ask Agent About Selection", AskAgent),
             MenuItem::separator(),
             MenuItem::action("Export...", ExportNote),
@@ -289,7 +286,6 @@ fn commands(note_open: bool) -> Vec<(&'static str, IconName, Box<dyn Action>)> {
             ("Save", IconName::Check, Box::new(Save)),
             ("Close tab", IconName::Close, Box::new(CloseTab)),
             ("Edit tags...", IconName::Star, Box::new(EditTags)),
-            ("Insert query...", IconName::Plus, Box::new(InsertQuery)),
             (
                 "Ask agent about selection",
                 IconName::Bot,
@@ -384,8 +380,6 @@ pub struct Katib {
     broken: Vec<links::BrokenRow>,
     /// Why the last settings change was refused, shown in the settings dialog.
     settings_error: Option<String>,
-    /// The query form, while it is open.
-    query: Option<query::QueryForm>,
     /// The agent fields' state in Settings; made when Settings first opens.
     agent_fields: Option<settings::AgentFields>,
     /// Holds focus when no editor does, so the window's key bindings apply.
@@ -486,7 +480,6 @@ impl Katib {
             exporting: None,
             note_tags: Vec::new(),
             settings_error: None,
-            query: None,
             agent_fields: None,
             focus: cx.focus_handle(),
             _watcher: watcher,
@@ -1023,7 +1016,6 @@ impl Katib {
             .on_action(cx.listener(|this, _: &GoBack, w, cx| this.go(true, w, cx)))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| this.go(false, w, cx)))
             .on_action(cx.listener(|this, _: &BrokenLinks, w, cx| this.open_broken(w, cx)))
-            .on_action(cx.listener(|this, _: &InsertQuery, w, cx| this.open_query(None, w, cx)))
             .on_action(cx.listener(|this, _: &OpenTasks, w, cx| this.open_tasks(w, cx)))
             .on_action(cx.listener(|this, _: &ShowOverview, w, cx| this.show_overview(w, cx)))
             .on_action(cx.listener(|this, _: &BrowseTags, w, cx| this.open_palette_at("#", w, cx)))

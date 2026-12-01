@@ -51,8 +51,6 @@ pub enum PaneEvent {
     Close,
     /// Something failed that the user should hear about.
     Error(String),
-    /// A query cell's output was clicked: edit its call in the form.
-    EditQuery(compute::Cell),
 }
 
 pub struct NotePane {
@@ -129,7 +127,7 @@ impl NotePane {
                             this.attach_bytes(bytes.clone(), format!("pasted.{ext}"), window, cx)
                         }
                         EditorEvent::PasteFiles(paths) => this.attach_files(paths, window, cx),
-                        EditorEvent::OutputClicked(at) => this.output_clicked(*at, window, cx),
+                        EditorEvent::OutputClicked(at) => this.go_to(*at, window, cx),
                     }
                 }),
                 cx.subscribe(&raw, |this, _, event: &InputEvent, cx| {
@@ -167,90 +165,14 @@ impl NotePane {
         pane
     }
 
-    /// The vault's compute service, or the dev stub.
-    pub fn service(&self) -> Option<&Service> {
-        self.service.as_ref()
-    }
-
-    /// A query cell opens in the form; any other cell takes the caret, to show its code.
-    fn output_clicked(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.text(cx);
-        let cell = compute::note_cells(&text)
-            .into_iter()
-            .find(|c| c.range.start == at);
-        match cell {
-            Some(cell) if cell.kind == compute::CellKind::Query => {
-                cx.emit(PaneEvent::EditQuery(cell))
-            }
-            _ => self.go_to(at, window, cx),
-        }
-    }
-
-    /// Insert a query cell calling `code` on `object` at the caret.
-    pub fn insert_query(
-        &mut self,
-        object: &compute::query::Object,
-        code: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (text, caret) = compute::query::insert(&self.text(cx), self.head(cx), object, code);
-        self.replace_text(&text, caret, window, cx);
-    }
-
-    /// Replace the call in the query cell at `cell`, if it still holds `was`.
-    pub fn replace_query(
-        &mut self,
-        cell: std::ops::Range<usize>,
-        was: &str,
-        object: &compute::query::Object,
-        code: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let text = self.text(cx);
-        let current = compute::note_cells(&text)
-            .into_iter()
-            .find(|c| c.range == cell && c.code == was);
-        if current.is_none() {
-            return Err("The cell changed while the form was open; nothing was written.".into());
-        }
-        let (text, caret) = compute::query::replace(&text, cell, object, code);
-        self.replace_text(&text, caret, window, cx);
-        Ok(())
-    }
-
-    /// Replace the buffer as one undoable edit, which saves as typing does.
-    fn replace_text(
-        &mut self,
-        text: &str,
-        caret: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.mode {
-            Mode::Live => self.live.update(cx, |e, cx| e.replace_all(text, caret, cx)),
-            Mode::Raw => self.raw.update(cx, |s, cx| {
-                s.replace_all(text.to_owned(), window, cx);
-                s.set_selected_range(caret..caret, cx);
-            }),
-        }
-        self.changed(cx);
-    }
-
     /// Send the note's code cells to the compute service, unless they are what was last sent.
-    /// Only notes whose cells are all setup or query cells run unasked; in dev mode, any.
+    /// The service decides what code it runs (docs/dev/computations.md section 7).
     fn run_cells(&mut self, cx: &mut Context<Self>) {
         let Some(service) = self.service.clone() else {
             return;
         };
         let cells = compute::note_cells(&self.text(cx));
-        let runnable = if service.is_dev() {
-            cells.iter().any(|c| compute::runs(&c.lang))
-        } else {
-            compute::auto_runs(&cells)
-        };
-        if !runnable {
+        if !cells.iter().any(compute::Cell::executes) {
             return;
         }
         let notebook = compute::notebook(&cells);

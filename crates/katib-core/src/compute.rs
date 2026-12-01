@@ -1,12 +1,11 @@
 //! Quarto code cells, the ipynb sent to a compute service, and the outputs it
 //! returns (docs/dev/computations.md).
 //!
-//! Python and R cells run; each is tagged with its language, and the service
-//! runs each language in its own kernel. A response is cached per note under `.katib/cache/compute/`. A cell takes
-//! the outputs of the response cell with the same code, counting repeats in
-//! order, so edits to the prose around a cell keep its output.
-
-pub mod query;
+//! A cell is a fence whose info string is `{lang}`. Python and R cells run unless
+//! `eval: false`; each is tagged with its language, and the service runs each language in
+//! its own kernel. A response is cached per note under `.katib/cache/compute/`. A cell
+//! takes the outputs of the response cell with the same code, counting repeats in order, so
+//! edits to the prose around a cell keep its output.
 
 use std::{collections::HashMap, fs, io, ops::Range};
 
@@ -30,15 +29,45 @@ pub fn runs(lang: &str) -> bool {
     LANGUAGES.contains(&lang)
 }
 
+/// The Quarto cell options katib honours
+/// ([execution options](https://quarto.org/docs/computations/execution-options.html)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CellKind {
-    /// Hidden by `#| include: false`, holding only imports (Python) or `library()` calls (R).
-    Setup,
-    /// One call with literal arguments. In Python, on a name a setup cell imports; in R,
-    /// in a note whose setup cell loads a package, since `library()` attaches every export
-    /// and base functions need none. The service checks R calls against its packages.
-    Query,
-    Plain,
+pub struct Options {
+    /// Run the cell.
+    pub eval: bool,
+    /// Show its code.
+    pub echo: bool,
+    /// Show its outputs.
+    pub output: bool,
+    /// Show the cell at all; `false` hides code and outputs, and the cell still runs.
+    pub include: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            eval: true,
+            echo: true,
+            output: true,
+            include: true,
+        }
+    }
+}
+
+impl Options {
+    /// Apply option `key: value`. Only YAML's `false` turns an option off, so values such as
+    /// `echo: fenced`, `output: asis` and `eval: [1, 2]` leave it on.
+    fn set(&mut self, key: &str, value: &str) {
+        let value = value.split(" #").next().unwrap_or("").trim();
+        let on = !matches!(value, "false" | "False" | "FALSE");
+        match key.trim() {
+            "eval" => self.eval = on,
+            "echo" => self.echo = on,
+            "output" => self.output = on,
+            "include" => self.include = on,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,9 +76,16 @@ pub struct Cell {
     pub range: Range<usize>,
     pub lang: String,
     pub code: String,
-    pub kind: CellKind,
-    /// How many earlier cells hold the same code.
+    pub options: Options,
+    /// How many earlier cells that run hold the same code.
     pub occurrence: usize,
+}
+
+impl Cell {
+    /// Whether a compute service runs this cell.
+    pub fn executes(&self) -> bool {
+        runs(&self.lang) && self.options.eval
+    }
 }
 
 /// A cell output katib can draw.
@@ -81,7 +117,7 @@ impl Record {
 }
 
 /// The language of a Quarto cell's info string: `{python}` and `{python echo=false}` give
-/// `python`. `None` for a plain fence such as `python`, which Quarto does not run.
+/// `python`. `None` for a fence Quarto does not run: `python`, `{.python}`, `{{python}}`.
 pub fn cell_lang(info: &str) -> Option<&str> {
     let inner = info.strip_prefix('{')?;
     let end = inner
@@ -90,72 +126,130 @@ pub fn cell_lang(info: &str) -> Option<&str> {
     (end > 0).then(|| &inner[..end])
 }
 
-/// The code cells among a note's parsed top-level `nodes`.
-pub fn cells(nodes: &[Node]) -> Vec<Cell> {
-    let mut out: Vec<Cell> = nodes
+/// The language a fence's code is written in, for highlighting: `{python}`, `{.python}`,
+/// `{{python}}` and `python` all give `python`, and `{=html}` gives `html`.
+pub fn code_lang(info: &str) -> Option<&str> {
+    let s = info.trim_start_matches('{').trim_start_matches(['.', '=']);
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#')))
+        .unwrap_or(s.len());
+    (end > 0).then(|| &s[..end])
+}
+
+/// The byte length of `code`'s leading option lines: `#|`, or `//|`, `%%|` and `--|` for
+/// languages whose comments start so.
+pub fn options_len(code: &str) -> usize {
+    code.split_inclusive('\n')
+        .take_while(|l| option_line(l).is_some())
+        .map(str::len)
+        .sum()
+}
+
+/// The text of option line `line` after its `#|`, if it is one.
+fn option_line(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    ["#|", "//|", "%%|", "--|"]
+        .iter()
+        .find_map(|p| l.strip_prefix(p))
+}
+
+/// `defaults` with `code`'s leading option lines applied. An indented line continues the
+/// value before it, as in `#| fig-cap: |`, and is skipped.
+fn cell_options(code: &str, mut defaults: Options) -> Options {
+    for line in code.lines().map_while(option_line) {
+        if line.starts_with("  ") || line.starts_with('\t') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            defaults.set(key, value);
+        }
+    }
+    defaults
+}
+
+/// The options front matter `front` sets for every cell, under `execute:`: a block mapping
+/// or a flow mapping (`execute: {echo: false}`). Other keys are ignored.
+fn execute_defaults(front: &str) -> Options {
+    let mut options = Options::default();
+    let mut lines = front.lines();
+    while let Some(line) = lines.next() {
+        let Some(value) = line.strip_prefix("execute:") else {
+            continue;
+        };
+        let value = value.trim();
+        if let Some(flow) = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+            for pair in flow.split(',') {
+                if let Some((key, value)) = pair.split_once(':') {
+                    options.set(key, value);
+                }
+            }
+            continue;
+        }
+        // The block's direct children share the first child's indentation.
+        let mut indent = None;
+        for line in lines.by_ref() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let depth = line.len() - trimmed.len();
+            if depth == 0 {
+                break;
+            }
+            if *indent.get_or_insert(depth) == depth
+                && let Some((key, value)) = trimmed.split_once(':')
+            {
+                options.set(key, value);
+            }
+        }
+        break;
+    }
+    options
+}
+
+/// The code cells of `text`, from its parsed top-level `nodes`.
+pub fn cells(text: &str, nodes: &[Node]) -> Vec<Cell> {
+    let defaults = match nodes.first() {
+        Some(n) if n.kind == Kind::FrontMatter => execute_defaults(&text[n.range.clone()]),
+        _ => Options::default(),
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    nodes
         .iter()
         .filter_map(|n| match &n.kind {
             Kind::CodeBlock {
                 lang: Some(info),
                 value,
-            } => Some(Cell {
-                range: n.range.clone(),
-                lang: cell_lang(info)?.to_owned(),
-                code: value.clone(),
-                kind: CellKind::Plain,
-                occurrence: 0,
-            }),
+            } => {
+                let mut cell = Cell {
+                    range: n.range.clone(),
+                    lang: cell_lang(info)?.to_owned(),
+                    code: value.clone(),
+                    options: cell_options(value, defaults),
+                    occurrence: 0,
+                };
+                // Only cells that run are in a response, so only they count.
+                if cell.executes() {
+                    let n = seen.entry(cell.code.clone()).or_default();
+                    cell.occurrence = *n;
+                    *n += 1;
+                }
+                Some(cell)
+            }
             _ => None,
         })
-        .collect();
-    let (mut names, mut packages) = (Vec::new(), Vec::new());
-    for cell in out.iter_mut().filter(|c| runs(&c.lang)) {
-        if let Some(imported) = setup_imports(&cell.lang, &cell.code) {
-            cell.kind = CellKind::Setup;
-            if cell.lang == "r" {
-                packages.extend(imported);
-            } else {
-                names.extend(imported);
-            }
-        }
-    }
-    for cell in &mut out {
-        let code = body(&cell.code);
-        let root = query_root(&code, cell.lang == "r");
-        let query = match cell.lang.as_str() {
-            "python" => root.is_some_and(|root| names.iter().any(|n| n == root)),
-            "r" => !packages.is_empty() && root.is_some(),
-            _ => false,
-        };
-        if cell.kind == CellKind::Plain && query {
-            cell.kind = CellKind::Query;
-        }
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for cell in &mut out {
-        let n = seen.entry(cell.code.clone()).or_default();
-        cell.occurrence = *n;
-        *n += 1;
-    }
-    out
+        .collect()
 }
 
 /// The code cells of `text`.
 pub fn note_cells(text: &str) -> Vec<Cell> {
-    cells(&md::parse(text))
+    cells(text, &md::parse(text))
 }
 
-/// Whether katib runs `cells` without being asked: some Python or R cell exists, and each
-/// is a setup or query cell. A plain cell is code from wherever the note was written.
-pub fn auto_runs(cells: &[Cell]) -> bool {
-    let mut run = cells.iter().filter(|c| runs(&c.lang)).peekable();
-    run.peek().is_some() && run.all(|c| c.kind != CellKind::Plain)
-}
-
-/// The ipynb a service runs: the Python and R cells, in order, without outputs, each with
+/// The ipynb a service runs: the cells that execute, in order, without outputs, each with
 /// its language in `metadata.language`. The kernelspec names the first cell's language.
 pub fn notebook(cells: &[Cell]) -> String {
-    let run: Vec<&Cell> = cells.iter().filter(|c| runs(&c.lang)).collect();
+    let run: Vec<&Cell> = cells.iter().filter(|c| c.executes()).collect();
     let kernelspec = match run.first().map(|c| c.lang.as_str()) {
         Some("r") => json!({"name": "ir", "display_name": "R", "language": "R"}),
         _ => json!({"name": "python3", "display_name": "Python 3", "language": "python"}),
@@ -308,235 +402,6 @@ fn image_file(vault: &Vault, bytes: &[u8], ext: &str) -> io::Result<String> {
     Ok(format!("/.katib/{CACHE}/img/{name}"))
 }
 
-/// The code without `#|` option lines.
-fn body(code: &str) -> String {
-    code.lines()
-        .filter(|l| !l.trim_start().starts_with("#|"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The names a setup cell binds, if it is one: `#| include: false`, and only imports. For R,
-/// only `library(pkg)` lines, and the names are the packages.
-fn setup_imports(lang: &str, code: &str) -> Option<Vec<String>> {
-    let hidden = code.lines().any(|l| {
-        l.trim_start()
-            .strip_prefix("#|")
-            .and_then(|o| o.split_once(':'))
-            .is_some_and(|(k, v)| k.trim() == "include" && v.trim() == "false")
-    });
-    if !hidden {
-        return None;
-    }
-    let mut names = Vec::new();
-    for line in code.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if lang == "r" {
-            names.push(r_library(line)?.to_owned());
-            continue;
-        }
-        let bound: Vec<&str> = if let Some(rest) = line.strip_prefix("import ") {
-            // `import a.b` binds `a`; `import a.b as c` binds `c`.
-            rest.split(',')
-                .map(|part| match part.split_once(" as ") {
-                    Some((_, alias)) => alias.trim(),
-                    None => part.trim().split('.').next().unwrap_or(""),
-                })
-                .collect()
-        } else if let Some((_, names)) = line
-            .strip_prefix("from ")
-            .and_then(|rest| rest.split_once(" import "))
-        {
-            names
-                .split(',')
-                .map(|part| match part.split_once(" as ") {
-                    Some((_, alias)) => alias.trim(),
-                    None => part.trim(),
-                })
-                .collect()
-        } else {
-            return None;
-        };
-        for name in bound {
-            if !is_ident(name) {
-                return None;
-            }
-            names.push(name.to_owned());
-        }
-    }
-    Some(names)
-}
-
-/// The package of a `library(pkg)` or `library("pkg")` line.
-fn r_library(line: &str) -> Option<&str> {
-    let mut p = Parser {
-        s: line,
-        at: 0,
-        r: true,
-    };
-    (p.ident()? == "library" && p.eat('(')).then_some(())?;
-    p.skip_space();
-    let start = p.at;
-    let package = match p.ident() {
-        Some(name) => name,
-        None => {
-            p.literal()?;
-            let quoted = &line[start..p.at];
-            let name = quoted.get(1..quoted.len() - 1)?;
-            is_r_ident(name).then_some(name)?
-        }
-    };
-    p.eat(')').then_some(())?;
-    p.skip_space();
-    (p.at == line.len()).then_some(package)
-}
-
-/// An R name a query may use: a letter, then letters, digits, `.` or `_`. Not backquoted,
-/// and not starting with `.`, which R uses for internals.
-fn is_r_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-}
-
-fn is_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// The name a query cell calls on, if `code` is exactly `name(args)` or
-/// `name.method(args)` (`name$method(args)` in `r`) with literal arguments. No name may
-/// start with `_` (or `.` in R), so a query cannot reach `__class__` and through it the
-/// interpreter.
-fn query_root(code: &str, r: bool) -> Option<&str> {
-    let mut p = Parser { s: code, at: 0, r };
-    let root = p.ident()?;
-    if p.eat(if r { '$' } else { '.' }) {
-        p.ident()?;
-    }
-    if !p.eat('(') {
-        return None;
-    }
-    loop {
-        if p.eat(')') {
-            break;
-        }
-        let save = p.at;
-        if !(p.ident().is_some() && p.eat('=')) {
-            p.at = save;
-        }
-        p.literal()?;
-        if !p.eat(',') {
-            p.eat(')').then_some(())?;
-            break;
-        }
-    }
-    p.skip_space();
-    (p.at == p.s.len()).then_some(root)
-}
-
-struct Parser<'a> {
-    s: &'a str,
-    at: usize,
-    /// R's names and literals, not Python's.
-    r: bool,
-}
-
-impl<'a> Parser<'a> {
-    fn rest(&self) -> &'a str {
-        &self.s[self.at..]
-    }
-
-    fn skip_space(&mut self) {
-        let rest = self.rest();
-        self.at += rest.len() - rest.trim_start().len();
-    }
-
-    fn eat(&mut self, c: char) -> bool {
-        self.skip_space();
-        let hit = self.rest().starts_with(c);
-        if hit {
-            self.at += c.len_utf8();
-        }
-        hit
-    }
-
-    fn ident(&mut self) -> Option<&'a str> {
-        self.skip_space();
-        let rest = self.rest();
-        let len = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || (self.r && c == '.')))
-            .unwrap_or(rest.len());
-        let name = &rest[..len];
-        let ok = if self.r {
-            is_r_ident(name)
-        } else {
-            is_ident(name) && !name.starts_with('_')
-        };
-        ok.then(|| {
-            self.at += len;
-            name
-        })
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        if self.r {
-            &["TRUE", "FALSE", "NULL", "NA"]
-        } else {
-            &["True", "False", "None"]
-        }
-    }
-
-    /// A number, a string without prefix, or a keyword: `True`, `False`, `None` in Python,
-    /// `TRUE`, `FALSE`, `NULL`, `NA` in R.
-    fn literal(&mut self) -> Option<()> {
-        self.skip_space();
-        let rest = self.rest();
-        let len = if let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
-            let mut escaped = false;
-            let end = rest[1..].char_indices().find_map(|(i, c)| match c {
-                '\n' => Some(None),
-                _ if escaped => {
-                    escaped = false;
-                    None
-                }
-                '\\' => {
-                    escaped = true;
-                    None
-                }
-                _ if c == quote => Some(Some(i)),
-                _ => None,
-            })??;
-            end + 2
-        } else if let Some(word) = self.keywords().iter().find(|w| {
-            rest.starts_with(**w)
-                && !rest[w.len()..]
-                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-        }) {
-            word.len()
-        } else {
-            let sign = usize::from(rest.starts_with('-'));
-            let digits = rest[sign..]
-                .find(|c: char| !(c.is_ascii_digit() || c == '.' || (!self.r && c == '_')))
-                .unwrap_or(rest.len() - sign);
-            let number = &rest[sign..sign + digits];
-            if !number.starts_with(|c: char| c.is_ascii_digit()) || number.matches('.').count() > 1
-            {
-                return None;
-            }
-            // `2026L` is an R integer.
-            sign + digits + usize::from(self.r && rest[sign + digits..].starts_with('L'))
-        };
-        self.at += len;
-        Some(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,134 +409,98 @@ mod tests {
 
     const NOTE: &str = "# Board\n\n```{python}\n#| include: false\nfrom acme_reports import company\n```\n\nText.\n\n```{python}\ncompany.profitloss(year=2026)\n```\n\n```{python}\ncompany.profitloss(year=2026)\n```\n\n```python\nnot a cell\n```\n";
 
+    fn options(cells: &[Cell]) -> Vec<(bool, bool, bool, bool)> {
+        cells
+            .iter()
+            .map(|c| {
+                let o = c.options;
+                (o.eval, o.echo, o.output, o.include)
+            })
+            .collect()
+    }
+
     #[test]
     fn languages_come_from_braces_only() {
         assert_eq!(cell_lang("{python}"), Some("python"));
         assert_eq!(cell_lang("{r"), Some("r"));
         assert_eq!(cell_lang("python"), None);
+        assert_eq!(cell_lang("{.python}"), None);
+        assert_eq!(cell_lang("{{python}}"), None);
         assert_eq!(cell_lang("{}"), None);
     }
 
     #[test]
-    fn cells_are_classified_and_counted() {
+    fn every_fence_form_names_its_code_language() {
+        for info in ["{python}", "{python", "{.python}", "{{python}}", "python"] {
+            assert_eq!(code_lang(info), Some("python"), "{info}");
+        }
+        assert_eq!(code_lang("{=html}"), Some("html"));
+        assert_eq!(code_lang("c++"), Some("c++"));
+        assert_eq!(code_lang("{}"), None);
+    }
+
+    #[test]
+    fn cells_are_braced_fences_counted_by_code() {
         let cells = note_cells(NOTE);
-        let kinds: Vec<_> = cells.iter().map(|c| (c.kind, c.occurrence)).collect();
-        assert_eq!(
-            kinds,
-            [
-                (CellKind::Setup, 0),
-                (CellKind::Query, 0),
-                (CellKind::Query, 1)
-            ]
-        );
+        let counted: Vec<_> = cells
+            .iter()
+            .map(|c| (c.lang.as_str(), c.occurrence))
+            .collect();
+        assert_eq!(counted, [("python", 0), ("python", 0), ("python", 1)]);
         assert_eq!(
             &NOTE[cells[1].range.clone()],
             "```{python}\ncompany.profitloss(year=2026)\n```"
         );
-        assert!(auto_runs(&cells));
-    }
-
-    #[test]
-    fn a_query_is_one_call_with_literal_arguments() {
-        for ok in [
-            "company.profitloss(year=2026)",
-            "company.profitloss()",
-            "f(1, -2.5, 'a)b', \"c\\\"d\", True, x=None,)",
-            "  company.table(\n  year=2026,\n  unit=\"k\"\n)\n",
-        ] {
-            assert_eq!(query_root(ok, false).map(|_| ()), Some(()), "{ok}");
-        }
-        for bad in [
-            "company.profitloss(year=y)",
-            "company.profitloss(year=2026); other()",
-            "company.a.b(1)",
-            "company.__class__(1)",
-            "_private(1)",
-            "company.profitloss(f'{x}')",
-            "company.profitloss(open('x'))",
-            "company.profitloss(1",
-            "company.profitloss",
-            "company.profitloss(1..2)",
-            "company.profitloss(Trueish)",
-        ] {
-            assert_eq!(query_root(bad, false), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_query_must_call_an_imported_name() {
-        let text = "```{python}\n#| include: false\nimport acme_reports as ar\n```\n\n```{python}\nar.pl(1)\n```\n\n```{python}\nos.system('x')\n```\n";
-        let kinds: Vec<_> = note_cells(text).iter().map(|c| c.kind).collect();
-        assert_eq!(kinds, [CellKind::Setup, CellKind::Query, CellKind::Plain]);
-        assert!(!auto_runs(&note_cells(text)));
-    }
-
-    #[test]
-    fn a_setup_cell_is_hidden_and_holds_only_imports() {
         assert_eq!(
-            setup_imports(
-                "python",
-                "#| include: false\nimport a.b, c as d\nfrom e import f, g as h\n# note\n"
-            ),
-            Some(vec!["a".into(), "d".into(), "f".into(), "h".into()])
-        );
-        assert_eq!(setup_imports("python", "import a\n"), None);
-        assert_eq!(
-            setup_imports("python", "#| include: false\nimport a\nx = 1\n"),
-            None
-        );
-        assert_eq!(
-            setup_imports("python", "#| include: false\nfrom a import *\n"),
-            None
+            options(&cells)[0],
+            (true, true, true, false),
+            "include: false"
         );
     }
 
     #[test]
-    fn r_cells_follow_their_own_rules() {
-        let text = "```{r}\n#| include: false\nlibrary(acmereports)\nlibrary(\"tidy.data\")\n```\n\n```{r}\nprofitloss(year = 2026L, unit = \"m\", draft = FALSE)\n```\n\n```{r}\nreport$pl(NA)\n```\n\n```{r}\nx <- 1\n```\n";
-        let cells = note_cells(text);
-        let kinds: Vec<_> = cells.iter().map(|c| c.kind).collect();
+    fn leading_option_lines_set_options() {
+        let text = "```{python}\n#| echo: false\n#| output: False # hidden\n#| fig-cap: |\n#|   eval: false\nx = 1\n#| eval: false\n```\n\n```{r}\n#| eval: false\n#| include: \"false\"\n1\n```\n\n```{mermaid}\n%%| echo: false\ngraph TD\n```\n\n```{python}\n#| echo: fenced\n#| eval: [1, 2]\n1\n```\n";
         assert_eq!(
-            kinds,
+            options(&note_cells(text)),
             [
-                CellKind::Setup,
-                CellKind::Query,
-                CellKind::Query,
-                CellKind::Plain
+                // An indented continuation and a line after the code set nothing.
+                (true, false, false, true),
+                // A quoted "false" is a string, not false.
+                (false, true, true, true),
+                (true, false, true, true),
+                (true, true, true, true),
             ]
         );
         assert_eq!(
-            setup_imports("r", &cells[0].code),
-            Some(vec!["acmereports".into(), "tidy.data".into()])
+            options_len("#| echo: false\n//| a: b\nx = 1\n#| eval: false\n"),
+            24
         );
-        assert!(!auto_runs(&cells));
-        assert!(auto_runs(&cells[..3]));
-        // Without a library() setup cell, an R call is not a query.
+    }
+
+    #[test]
+    fn front_matter_sets_defaults_cells_override() {
+        let block = "---\ntitle: T\nexecute:\n  echo: false\n  # a comment\n  output: false\n  nested:\n    eval: false\nformat: html\n---\n\n```{python}\n1\n```\n\n```{python}\n#| echo: true\n2\n```\n";
         assert_eq!(
-            note_cells("```{r}\nprofitloss()\n```\n")[0].kind,
-            CellKind::Plain
+            options(&note_cells(block)),
+            [(true, false, false, true), (true, true, false, true)]
         );
-        for bad in [
-            "pkg::fn(1)",
-            ".internal(1)",
-            "f(x = y)",
-            "f(Sys.time())",
-            "f(1); g()",
-            "`f`(1)",
-            "f(TRUEx)",
-            "f(1_000)",
-            "a$.b(1)",
-        ] {
-            assert_eq!(query_root(bad, true), None, "{bad}");
-        }
-        for bad in [
-            "library(a); system('x')",
-            "library(.a)",
-            "require(a)",
-            "library(a, b)",
-        ] {
-            assert_eq!(r_library(bad), None, "{bad}");
-        }
+        let flow = "---\nexecute: {eval: false, include: false}\n---\n\n```{r}\n1\n```\n";
+        assert_eq!(options(&note_cells(flow)), [(false, true, true, false)]);
+        // `execute` under another key is not the document's.
+        let nested =
+            "---\nformat:\n  html:\n    execute:\n      echo: false\n---\n\n```{r}\n1\n```\n";
+        assert_eq!(options(&note_cells(nested)), [(true, true, true, true)]);
+    }
+
+    #[test]
+    fn only_cells_that_run_are_sent_and_counted() {
+        let text = "```{python}\n#| eval: false\n1\n```\n\n```{python}\n1\n```\n\n```{bash}\nls\n```\n\n```{python}\n1\n```\n";
+        let cells = note_cells(text);
+        let run: Vec<_> = cells.iter().map(|c| (c.executes(), c.occurrence)).collect();
+        assert_eq!(run, [(false, 0), (true, 0), (false, 0), (true, 1)]);
+        let nb: Value = serde_json::from_str(&notebook(&cells)).unwrap();
+        assert_eq!(nb["cells"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -686,13 +515,6 @@ mod tests {
             .map(|c| c["metadata"]["language"].clone())
             .collect();
         assert_eq!(langs, ["r", "python"]);
-    }
-
-    #[test]
-    fn r_and_plain_python_do_not_run_without_asking() {
-        assert!(!auto_runs(&note_cells("```{r}\n1\n```\n")));
-        assert!(!auto_runs(&note_cells("```{python}\nprint(1)\n```\n")));
-        assert!(!auto_runs(&note_cells("text\n")));
     }
 
     #[test]

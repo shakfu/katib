@@ -1,7 +1,7 @@
 //! Exporting the open note with Quarto (`katib_core::export`). "Export"
 //! never runs the note's code; "Run and export" does, and says so first.
 //!
-//! With a compute service, "Export" shows query cells' cached results, and
+//! With a compute service, "Export" shows cells' cached results, and
 //! renders with the local `quarto` if there is one, else on the service
 //! (docs/dev/computations.md section 8). "Run and export" stays local.
 
@@ -48,8 +48,8 @@ impl Katib {
         } else if Service::for_vault(self.config.compute.clone()).is_some() {
             (
                 "Export note",
-                "Query cells show their results; other code is shown, not run. The file goes \
-                 to .katib/out/ and opens.",
+                "Code cells show their last results; nothing runs. The file goes to \
+                 .katib/out/ and opens.",
             )
         } else {
             (
@@ -115,7 +115,7 @@ impl Katib {
             let result = cx
                 .background_spawn(async move {
                     // Plain renders run no code, so the service's Quarto stands in for a
-                    // missing local one. A run stays local: the service runs only queries.
+                    // missing local one. A run stays local: the service may refuse the code.
                     match service {
                         Some(service) if !run && export::find_quarto().is_none() => {
                             let bundle = export::bundle(&staged, format)?;

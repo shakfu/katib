@@ -178,7 +178,7 @@ In Settings, Agent, choose Claude Code, Gemini CLI, minima or a custom command i
 
 An agent that needs a sign-in, such as Claude Code, needs it done once in a terminal.
 
-### Query cells
+### Code cells
 
 A vault can name a compute service that runs its Python and R cells, so the machine needs neither Quarto, Python nor R:
 
@@ -187,7 +187,16 @@ A vault can name a compute service that runs its Python and R cells, so the mach
 url = "http://127.0.0.1:8765"   # https:// for a service on another machine
 ```
 
-"Insert query..." lists the service's queries and writes a cell such as `company.profitloss(year=2026)`. Live mode shows its result; click the result to change its arguments. "Export" shows results in place of code, in any format including slides and PowerPoint. The access token, if the service needs one, goes in `compute.key` in the machine's config folder.
+A cell is a Quarto `{python}` or `{r}` fence. Live mode shows its highlighted code, then its outputs, and honours Quarto's `include`, `echo`, `output` and `eval` options, from `#|` lines or front matter `execute:`:
+
+````markdown
+```{python}
+#| echo: false
+company.profitloss(year=2026)
+```
+````
+
+Moving the caret into a cell, or clicking its output, shows its source. `{.python}`, `{{python}}` and plain fences are highlighted and never run. "Export" shows each cell as live mode does, in any format including slides and PowerPoint. The access token, if the service needs one, goes in `compute.key` in the machine's config folder.
 
 For development: `make venv` builds a local environment with uv (Jupyter, IRkernel, the demo packages), and `make dev` runs cells with it, any cell, unchecked; `make stub` runs a stub service with demo packages, and `make image` and `make serve-image` run it in a container. Design: [docs/dev/computations.md](docs/dev/computations.md).
 

@@ -5,18 +5,19 @@
 //! markdown syntax is visible and leaf bytes equal source bytes. Other segments
 //! are formatted; their leaves map back to the source piecewise.
 //!
-//! A Quarto code cell off the caret draws by its kind (`katib_core::compute`):
-//! a setup cell is hidden, a query cell with outputs draws only its outputs,
-//! and any other cell draws its code, then its outputs. Output leaves map to
-//! no source byte; the caret reaching one goes to the cell's start.
+//! A Quarto code cell off the caret draws by its options (`katib_core::compute`):
+//! `include: false` hides it, `echo: false` hides its code once it has outputs,
+//! and `output: false` hides its outputs. Output leaves map to no source byte;
+//! the caret reaching one goes to the cell's start.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
+use gpui_kit::SharedString;
 use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, ImageNode, InlineNode, LinkMark, Paragraph, Table, TextMark,
 };
 use katib_core::LinkKind;
-use katib_core::compute::{self, Cell, CellKind, Output, Record};
+use katib_core::compute::{self, Cell, Output, Record};
 use katib_core::md::{self, Align, Kind, Node};
 
 /// Where one keyed leaf's bytes come from in the source.
@@ -77,7 +78,12 @@ pub struct Projection {
     pub leaves: Vec<LeafMap>,
     /// The keys of leaves drawing a code cell's outputs; they show no source.
     pub outputs: Vec<u64>,
+    /// How many code blocks `reproject` carried over from the previous projection.
+    pub reused: usize,
 }
+
+/// Code blocks by language and code.
+type CodeBlocks<'a> = HashMap<(Option<SharedString>, SharedString), &'a CodeBlock>;
 
 impl Projection {
     pub fn leaf(&self, key: u64) -> Option<&LeafMap> {
@@ -108,8 +114,29 @@ pub fn project(text: &str, head: Option<usize>) -> Projection {
 
 /// `project`, drawing code cells with their outputs from `record`.
 pub fn project_with(text: &str, head: Option<usize>, record: Option<&Record>) -> Projection {
+    reproject(text, head, record, &Projection::default())
+}
+
+/// `project_with`, reusing each code block of `prev` whose language and code
+/// are unchanged. A reused block keeps its syntax highlights; a new one is
+/// highlighted again on its first render.
+pub fn reproject(
+    text: &str,
+    head: Option<usize>,
+    record: Option<&Record>,
+    prev: &Projection,
+) -> Projection {
+    let reuse: CodeBlocks = prev
+        .segments
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .filter_map(|b| match b {
+            BlockNode::CodeBlock(c) => Some(((c.lang(), c.code()), c)),
+            _ => None,
+        })
+        .collect();
     let root = md::parse(text);
-    let cells = compute::cells(&root);
+    let cells = compute::cells(text, &root);
     let mut out = Projection::default();
     let mut keys = 0u64;
     for (source, nodes) in segments(text, &root) {
@@ -133,6 +160,8 @@ pub fn project_with(text: &str, head: Option<usize>, record: Option<&Record>) ->
                 keys: &mut keys,
                 leaves: &mut out.leaves,
                 outputs: &mut out.outputs,
+                reuse: &reuse,
+                reused: &mut out.reused,
             };
             nodes
                 .iter()
@@ -151,19 +180,28 @@ pub fn project_with(text: &str, head: Option<usize>, record: Option<&Record>) ->
                 out.leaves.truncate(first_leaf);
                 // Blank lines are drawn as empty lines, so vertical space follows
                 // the source and every line has somewhere to put the caret.
-                let heading = match nodes.as_slice() {
+                let (heading, info) = match nodes.as_slice() {
                     [
                         Node {
                             kind: Kind::Heading(level),
                             ..
                         },
-                    ] => Some(*level),
-                    _ => None,
+                    ] => (Some(*level), None),
+                    [
+                        Node {
+                            kind: Kind::CodeBlock { lang, .. },
+                            ..
+                        },
+                    ] => (None, Some(lang.as_deref())),
+                    _ => (None, None),
                 };
-                (
-                    raw_lines(text, source.clone(), heading, &mut keys, &mut out.leaves),
-                    true,
-                )
+                let code = info.and_then(|info| {
+                    raw_code(text, source.clone(), info, &mut keys, &mut out.leaves)
+                });
+                let blocks = code.unwrap_or_else(|| {
+                    raw_lines(text, source.clone(), heading, &mut keys, &mut out.leaves)
+                });
+                (blocks, true)
             }
         };
         out.segments.push(Segment {
@@ -265,6 +303,48 @@ fn raw_lines(
     }
 }
 
+/// A fenced code block's raw lines, its body drawn as one highlighted code leaf whose
+/// bytes equal the source's. `None` for an indented or empty block, which stays plain
+/// lines.
+fn raw_code(
+    text: &str,
+    source: Range<usize>,
+    info: Option<&str>,
+    keys: &mut u64,
+    leaves: &mut Vec<LeafMap>,
+) -> Option<Vec<BlockNode>> {
+    let slice = &text[source.clone()];
+    let fence = |line: &str| line.starts_with("```") || line.starts_with("~~~");
+    if !fence(slice) {
+        return None;
+    }
+    let body_start = source.start + slice.find('\n')? + 1;
+    // An unclosed fence runs to the end of the segment.
+    let last = source.start + slice.rfind('\n').map_or(0, |i| i + 1);
+    let (body_end, close) = if last >= body_start && fence(text[last..source.end].trim_start()) {
+        (last.saturating_sub(1), Some(last..source.end))
+    } else {
+        (source.end, None)
+    };
+    if body_start >= body_end {
+        return None;
+    }
+    let mut blocks = raw_lines(text, source.start..body_start - 1, None, keys, leaves);
+    *keys += 1;
+    leaves.push(LeafMap {
+        key: *keys,
+        pieces: vec![(0..body_end - body_start, body_start..body_end)],
+        source: body_start..body_end,
+    });
+    let lang = info.and_then(compute::code_lang).map(str::to_owned);
+    let code = CodeBlock::from_code(text[body_start..body_end].to_owned(), lang);
+    blocks.push(BlockNode::CodeBlock(code.with_leaf_key(*keys)));
+    if let Some(close) = close {
+        blocks.extend(raw_lines(text, close, None, keys, leaves));
+    }
+    Some(blocks)
+}
+
 /// Runs where `value` and `source` hold the same bytes, matched greedily.
 /// Source bytes the value lacks (escapes, indentation, fences) are skipped.
 fn align(value: &str, source: &str) -> Vec<(Range<usize>, Range<usize>)> {
@@ -292,6 +372,8 @@ struct Cx<'a> {
     keys: &'a mut u64,
     leaves: &'a mut Vec<LeafMap>,
     outputs: &'a mut Vec<u64>,
+    reuse: &'a CodeBlocks<'a>,
+    reused: &'a mut usize,
 }
 
 /// A paragraph under construction: its rendered text length and its runs.
@@ -343,10 +425,24 @@ impl Cx<'_> {
                 let src = node.range.clone();
                 let slice = &self.text[src.clone()];
                 // A fence line is not code; skip it so `align` cannot match the info string.
-                let body = if slice.starts_with("```") || slice.starts_with("~~~") {
+                let mut body = if slice.starts_with("```") || slice.starts_with("~~~") {
                     slice.find('\n').map_or(src.end, |i| src.start + i + 1)
                 } else {
                     src.start
+                };
+                // A cell's `#|` option lines are not shown, as Quarto shows none.
+                let info = lang.as_deref();
+                let options = if info.and_then(compute::cell_lang).is_some() {
+                    compute::options_len(value)
+                } else {
+                    0
+                };
+                let value = match value.get(..options) {
+                    Some(lines) if self.text[body..].starts_with(lines) => {
+                        body += options;
+                        &value[options..]
+                    }
+                    _ => value.as_str(),
                 };
                 let key = self.key();
                 let pieces = align(value, &self.text[body..src.end])
@@ -358,9 +454,19 @@ impl Cx<'_> {
                     pieces,
                     source: src,
                 });
-                BlockNode::CodeBlock(
-                    CodeBlock::from_code(value.clone(), lang.clone()).with_leaf_key(key),
-                )
+                let lang: Option<SharedString> = info
+                    .and_then(compute::code_lang)
+                    .map(|l| l.to_owned().into());
+                let code = SharedString::from(value.to_owned());
+                // A clone shares the highlight cache; rekeying gives it fresh state.
+                let block = match self.reuse.get(&(lang.clone(), code.clone())) {
+                    Some(old) => {
+                        *self.reused += 1;
+                        (*old).clone()
+                    }
+                    None => CodeBlock::from_code(code, lang),
+                };
+                BlockNode::CodeBlock(block.with_leaf_key(key))
             }
             Kind::Rule => BlockNode::HorizontalRule { span: None },
             Kind::Table { aligns } => {
@@ -384,23 +490,30 @@ impl Cx<'_> {
         })
     }
 
-    /// A code cell, drawn by its kind with its outputs, if `record` has them.
+    /// A code cell, drawn by its options with its outputs, if `record` has them.
     fn cell(
         &mut self,
         node: &Node,
         cell: &Cell,
         record: Option<&Record>,
     ) -> Option<Vec<BlockNode>> {
-        let outputs = record.and_then(|r| r.outputs(&cell.code, cell.occurrence));
-        Some(match (cell.kind, outputs) {
-            (CellKind::Setup, _) => Vec::new(),
-            (CellKind::Query, Some(outputs)) => self.outputs(outputs, &node.range),
-            (_, outputs) => {
-                let mut blocks = vec![self.block(node)?];
-                blocks.extend(self.outputs(outputs.unwrap_or_default(), &node.range));
-                blocks
-            }
-        })
+        let o = cell.options;
+        if !o.include {
+            return Some(Vec::new());
+        }
+        let shows_output = o.output && cell.executes();
+        let outputs = record
+            .filter(|_| shows_output)
+            .and_then(|r| r.outputs(&cell.code, cell.occurrence));
+        // Code hidden by `echo: false` shows until there is output in its place.
+        let code = o.echo || (shows_output && outputs.is_none());
+        let mut blocks = if code {
+            vec![self.block(node)?]
+        } else {
+            Vec::new()
+        };
+        blocks.extend(self.outputs(outputs.unwrap_or_default(), &node.range));
+        Some(blocks)
     }
 
     /// Blocks for a cell's outputs. Their leaves stand for the cell's `source`
@@ -416,6 +529,8 @@ impl Cx<'_> {
                         keys: &mut *self.keys,
                         leaves: &mut *self.leaves,
                         outputs: &mut *self.outputs,
+                        reuse: self.reuse,
+                        reused: &mut *self.reused,
                     };
                     for node in md::parse(text) {
                         let block = cx.block(&node);
@@ -715,6 +830,48 @@ mod tests {
     }
 
     #[test]
+    fn code_blocks_carry_a_highlighter_language() {
+        let text = "x\n\n```{python}\nprint(1)\n```\n\n```{r echo=FALSE}\n1\n```\n\n```rust\nfn f() {}\n```\n\n```\nplain\n```\n\n```{.python}\n2\n```\n\n```{{python}}\n3\n```";
+        let p = project(text, Some(0));
+        let langs: Vec<_> = p
+            .segments
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .filter_map(|b| match b {
+                BlockNode::CodeBlock(c) => Some(c.lang().map(|l| l.to_string())),
+                _ => None,
+            })
+            .collect();
+        let want = [
+            Some("python"),
+            Some("r"),
+            Some("rust"),
+            None,
+            Some("python"),
+            Some("python"),
+        ];
+        assert_eq!(langs, want.map(|l| l.map(str::to_owned)));
+    }
+
+    #[test]
+    fn reproject_reuses_unchanged_code_blocks() {
+        let text =
+            "x\n\n```{python}\nprint(1)\n```\n\n```rust\nfn f() {}\n```\n\n```rust\nfn g() {}\n```";
+        let first = project(text, Some(0));
+        assert_eq!(first.reused, 0);
+        // A prose edit keeps all three.
+        let prose = text.replacen('x', "xy", 1);
+        assert_eq!(reproject(&prose, Some(0), None, &first).reused, 3);
+        // New code, or the same code in another language, is not reused.
+        let code = text.replace("fn g()", "fn h()");
+        assert_eq!(reproject(&code, Some(0), None, &first).reused, 2);
+        let lang = text.replace("{python}", "{r}");
+        assert_eq!(reproject(&lang, Some(0), None, &first).reused, 2);
+        let again = reproject(text, Some(0), None, &first);
+        assert_eq!(blocks(&again), blocks(&first));
+    }
+
+    #[test]
     fn unsupported_blocks_stay_raw() {
         let text = "x\n\n<div>\nhi\n</div>";
         let p = project(text, Some(0));
@@ -862,7 +1019,8 @@ mod tests {
         record
     }
 
-    const BOARD: &str = "x\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n";
+    const BOARD: &str = "x\n\n```{python}\n#| include: false\nfrom acme import company\n```\n\n```{python}\n#| echo: false\ncompany.pl(year=2026)\n```\n\n```{python}\nprint(1)\n```\n";
+    const PL: &str = "#| echo: false\ncompany.pl(year=2026)\n";
 
     /// The blocks drawn, without blank lines.
     fn blocks(p: &Projection) -> Vec<String> {
@@ -880,41 +1038,37 @@ mod tests {
     }
 
     #[test]
-    fn code_cells_draw_by_kind_with_their_outputs() {
+    fn code_cells_draw_by_options_with_their_outputs() {
         let table = Output::Markdown("| a |\n|---|\n| 1 |".into());
         let r = record(&[
             ("#| include: false\nfrom acme import company\n", &[]),
-            ("company.pl(year=2026)\n", std::slice::from_ref(&table)),
+            (PL, std::slice::from_ref(&table)),
             ("print(1)\n", &[Output::Text("1\n".into())]),
         ]);
         let p = project_with(BOARD, Some(0), Some(&r));
-        // The setup cell is hidden; the query cell is its table; the plain cell is code, then output.
+        // `include: false` hides a cell; `echo: false` leaves its table; the last is code, then output.
         assert_eq!(
             blocks(&p),
             ["paragraph", "table", "code \"print(1)\"", "code \"1\""]
         );
         // Output leaves show no source byte; reaching one goes to the cell's start.
-        let query = BOARD.find("```{python}\ncompany").unwrap();
-        let cells: Vec<_> = p
-            .leaves
-            .iter()
-            .filter(|l| l.source.start == query)
-            .collect();
+        let pl = BOARD.find("```{python}\n#| echo").unwrap();
+        let cells: Vec<_> = p.leaves.iter().filter(|l| l.source.start == pl).collect();
         assert_eq!(cells.len(), 2, "a leaf per table cell: head and body");
         assert!(cells.iter().all(|l| p.outputs.contains(&l.key)));
-        // The plain cell's code is not an output; its printed text is.
+        // The last cell's code is not an output; its printed text is.
         assert_eq!(p.outputs.len(), 3);
         assert!(cells.iter().all(|l| l.pieces.is_empty()));
-        assert_eq!(cells[0].to_source(0), query);
-        assert_eq!(cells[0].to_leaf(query + 3), None);
-        // With the caret in it, the query cell shows its code.
-        let raw = project_with(BOARD, Some(query + 2), Some(&r));
+        assert_eq!(cells[0].to_source(0), pl);
+        assert_eq!(cells[0].to_leaf(pl + 3), None);
+        // With the caret in it, the cell shows its code.
+        let raw = project_with(BOARD, Some(pl + 2), Some(&r));
         assert!(blocks(&raw).contains(&"paragraph".to_string()));
         assert!(!blocks(&raw).contains(&"table".to_string()));
     }
 
     #[test]
-    fn without_outputs_a_query_cell_shows_its_code() {
+    fn without_outputs_an_echo_false_cell_shows_its_code() {
         let p = project_with(BOARD, Some(0), None);
         assert_eq!(
             blocks(&p),
@@ -925,8 +1079,100 @@ mod tests {
             ]
         );
         // An edited cell matches no output.
-        let r = record(&[("company.pl(year=2025)\n", &[Output::Text("old".into())])]);
+        let r = record(&[(
+            "#| echo: false\ncompany.pl(year=2025)\n",
+            &[Output::Text("old".into())],
+        )]);
         assert_eq!(blocks(&project_with(BOARD, Some(0), Some(&r))), blocks(&p));
+    }
+
+    #[test]
+    fn output_and_eval_options_hide_outputs() {
+        let text = "x\n\n```{python}\n#| output: false\na = 1\n```\n\n```{python}\n#| eval: false\nb = 2\n```\n\n```{python}\n#| echo: false\n#| eval: false\nc = 3\n```\n";
+        // A cell that does not run has no outputs, even if a response holds its code.
+        let r = record(&[
+            ("#| output: false\na = 1\n", &[Output::Text("A".into())]),
+            ("#| eval: false\nb = 2\n", &[Output::Text("B".into())]),
+        ]);
+        assert_eq!(
+            blocks(&project_with(text, Some(0), Some(&r))),
+            ["paragraph", "code \"a = 1\"", "code \"b = 2\""]
+        );
+    }
+
+    #[test]
+    fn front_matter_defaults_apply_to_every_cell() {
+        let text = "---\nexecute:\n  echo: false\n---\n\nx\n\n```{python}\n1\n```\n\n```{python}\n#| echo: true\n2\n```\n";
+        let r = record(&[
+            ("1\n", &[Output::Text("one".into())]),
+            ("#| echo: true\n2\n", &[Output::Text("two".into())]),
+        ]);
+        assert_eq!(
+            blocks(&project_with(text, None, Some(&r))),
+            ["paragraph", "code \"one\"", "code \"2\"", "code \"two\""]
+        );
+    }
+
+    #[test]
+    fn option_lines_are_hidden_and_the_code_maps_to_its_source() {
+        let text = "x\n\n```{python}\n#| label: a\nlet = 1\n```";
+        let p = project(text, Some(0));
+        assert_eq!(blocks(&p), ["paragraph", "code \"let = 1\""]);
+        let leaf = p.leaves.last().unwrap();
+        assert_eq!(leaf.to_source(0), text.find("let").unwrap());
+        // In a plain fence, `#|` is code.
+        let plain = "x\n\n```python\n#| label: a\n1\n```";
+        assert_eq!(
+            blocks(&project(plain, Some(0))),
+            ["paragraph", "code \"#| label: a\\n1\""]
+        );
+    }
+
+    #[test]
+    fn the_carets_code_block_is_highlighted_code_between_raw_fences() {
+        let text = "x\n\n```{python}\n#| echo: false\nprint(1)\n```";
+        let head = text.find("print").unwrap();
+        let p = project(text, Some(head));
+        let seg = p.segments.last().unwrap();
+        assert!(seg.raw);
+        assert_eq!(
+            blocks(&p),
+            [
+                "paragraph",
+                "paragraph",
+                "code \"#| echo: false\\nprint(1)\"",
+                "paragraph"
+            ]
+        );
+        let BlockNode::CodeBlock(code) = &seg.blocks[1] else {
+            panic!("a code block")
+        };
+        assert_eq!(code.lang().as_deref(), Some("python"));
+        // The code leaf's bytes are the source's, option lines included.
+        let body = text.find("#|").unwrap();
+        let leaf = p.leaves.iter().find(|l| l.source.contains(&head)).unwrap();
+        assert_eq!(leaf.to_source(0), body);
+        assert_eq!(leaf.to_leaf(head), Some(head - body));
+        assert_eq!(leaf.source, body..text.rfind("\n```").unwrap());
+    }
+
+    #[test]
+    fn an_unclosed_or_empty_fence_under_the_caret() {
+        let open = "x\n\n```python\nabc\ndef";
+        assert_eq!(
+            blocks(&project(open, Some(open.len()))),
+            ["paragraph", "paragraph", "code \"abc\\ndef\""]
+        );
+        let empty = "x\n\n```python\n```";
+        assert_eq!(
+            blocks(&project(empty, Some(empty.len()))),
+            ["paragraph", "paragraph", "paragraph"]
+        );
+        let indented = "x\n\n    code";
+        assert_eq!(
+            blocks(&project(indented, Some(indented.len()))),
+            ["paragraph", "paragraph"]
+        );
     }
 
     #[test]

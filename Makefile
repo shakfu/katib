@@ -24,7 +24,7 @@ RLIB := $(abspath $(VENV))/lib/R/library
 
 venv: $(VENV)/.katib-ready
 
-$(VENV)/.katib-ready: compute-stub/pyproject.toml $(shell find compute-stub/acmereports -type f)
+$(VENV)/.katib-ready: compute-stub/pyproject.toml compute-stub/uv.lock $(shell find compute-stub/acmereports -type f)
 	uv sync --project compute-stub
 	mkdir -p $(RLIB) $(VENV)/share/jupyter/kernels/ir
 	R_LIBS=$(RLIB) Rscript -e 'if (!requireNamespace("IRkernel", quietly = TRUE)) install.packages("IRkernel", lib = Sys.getenv("R_LIBS"), repos = "https://cloud.r-project.org")'
@@ -38,7 +38,7 @@ dev: venv
 	KATIB_COMPUTE=dev KATIB_PYTHON=$(abspath $(VENV))/bin/python R_LIBS=$(RLIB) \
 		cargo run -p katib -- "$(VAULT)"
 
-# A compute service for query cells (docs/dev/computations.md). To use it,
+# A compute service for code cells (docs/dev/computations.md). To use it,
 # add to the vault's .katib/config.toml:
 #   [compute]
 #   url = "http://127.0.0.1:8765"

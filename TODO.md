@@ -12,13 +12,13 @@
 
 ### Compute review (c07c616, unverified)
 
-- [ ] Plain export of a note that mixes query cells with other Python/R cells always fails (`app/export.rs:101`): `auto_runs` is false, so no run starts. Run setup and query cells on their own, add a Run action, or export them as code
+- [x] Plain export of a note that mixes query cells with other Python/R cells always fails (`app/export.rs:101`): `auto_runs` is false, so no run starts. Fixed: every cell that runs is sent
 - [ ] A failed run leaves `self.sent` set (`pane.rs:275`); cells never rerun until their code changes. Clear it on `Err`
 - [ ] Overlapping runs: an older run can overwrite newer cached results on disk (`pane.rs:270`). Store only after the `this.sent == notebook` check
-- [ ] Insert query at byte 0 or in front matter puts the cell above `---` (`query.rs:321`). Clamp to the front matter's end; fix `inserting_adds_the_cell_and_a_setup_cell`, which asserts the broken output
-- [ ] `replace` and `with_import` treat the last code line of a cell left open at EOF as its closing fence (`query.rs:335`). Check for the fence; append one if missing
-- [ ] `occurrence` counts `{bash}`/`{julia}` cells and lookup ignores language (`katib-core/src/compute.rs:134`); a cell can show no output or another cell's output. Count only `runs(&c.lang)` cells
-- [ ] A float choice shows as `2.0` but is written as `2` (`query.rs:185`); on re-edit the Select is empty and the value resets to its default. Compare parsed f64s
+- [x] Obsolete, wizard removed: Insert query at byte 0 or in front matter puts the cell above `---` (`query.rs:321`). Clamp to the front matter's end; fix `inserting_adds_the_cell_and_a_setup_cell`, which asserts the broken output
+- [x] Obsolete, wizard removed: `replace` and `with_import` treat the last code line of a cell left open at EOF as its closing fence (`query.rs:335`). Check for the fence; append one if missing
+- [x] `occurrence` counts `{bash}`/`{julia}` cells and lookup ignores language (`katib-core/src/compute.rs:134`); a cell can show no output or another cell's output. Fixed: only cells that run are counted
+- [x] Obsolete, wizard removed: A float choice shows as `2.0` but is written as `2` (`query.rs:185`); on re-edit the Select is empty and the value resets to its default. Compare parsed f64s
 
 ### Quarto and q2 (design: docs/dev/computations.md)
 
@@ -28,9 +28,13 @@ Rule: do not re-implement Quarto in katib. Quarto renders; q2 (https://github.co
 - [ ] q2 spike: build `pampa` from katib as a git dependency on stable Rust (q2 pins nightly); parse a 32 KiB note with source locations (`parse_qmd(input, include_resolved_locations)`); time it against pulldown-cmark's 0.20 ms and the 8 ms frame; check whether `quarto-core`'s `build_reveal_slides` can be used without the rest of `quarto-core`
 - [ ] WebView spike: a gpui-kit `WebView` (`gpui-webview`, `wry`) beside the note, outside gpui-shell, on Linux, macOS and Windows, showing a Reveal.js preview that Quarto renders on save (local or service cascade)
 - [ ] Slide breaks in live mode, from q2's slide builder; blocked on the decision and the q2 spike
-- [ ] Run the compute features in the window: `make dev`, `make serve-image`; Insert query form (selects in a dialog, Escape), clicking an output to edit, "dev mode" in the status bar, the stub stopping on quit
+- [ ] Run the compute features in the window: `make dev`, `make serve-image`; clicking an output to reach its cell, `echo: false` cells, "dev mode" in the status bar, the stub stopping on quit
 
 ## Medium
+
+### Editor
+
+- [ ] Highlight code with tree-sitter in place of syntect: gpui-kit's `tree-sitter` feature plus one `tree-sitter-<lang>` feature per language, in place of `syntect` in `crates/katib/Cargo.toml`. gpui-kit 0.11 has no R grammar, so register `tree-sitter-r` through gpui-component's `LanguageRegistry` or R cells lose highlighting. Grammars cost tens of MB against syntect's few. Re-time with `crates/katib-editor/examples/timing.rs`, which now times syntect's parse
 
 ### Quarto
 

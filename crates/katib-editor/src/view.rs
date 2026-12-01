@@ -27,7 +27,7 @@ use katib_core::{
     complete::{completion_edit, wiki_query},
 };
 
-use crate::{Document, Projection, project_with};
+use crate::{Document, Projection, reproject};
 
 const CONTEXT: &str = "KatibEditor";
 
@@ -936,7 +936,12 @@ impl Render for LiveEditor {
             text == self.doc.text() && self.projection.same_raw(*was, head)
         });
         if !current {
-            self.projection = project_with(self.doc.text(), head, self.record.as_deref());
+            self.projection = reproject(
+                self.doc.text(),
+                head,
+                self.record.as_deref(),
+                &self.projection,
+            );
             self.projected = Some((self.doc.text().to_owned(), head));
         }
         self.timing.project = started.elapsed();

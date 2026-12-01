@@ -2,10 +2,11 @@
 
 Status: proposed 2026-11-30. Nothing here is built.
 
-A user who writes no code inserts a query object from a menu, and the note shows its result. A general manager preparing a board deck inserts "Profit and loss, 2026" and gets a table. The note holds a Quarto code cell:
+A note holds Quarto code cells, and live mode shows their results. A general manager preparing a board deck opens a note holding this cell and sees a table:
 
 ````markdown
 ```{python}
+#| echo: false
 company.profitloss(year=2026)
 ```
 ````
@@ -14,7 +15,7 @@ The cell runs on a compute service, not on the user's machine. Neither Quarto, P
 
 ## 1. Goals
 
-- Insert a query object from a menu or wizard, without typing code.
+- Draw cells as Quarto renders them, by their cell options.
 
 - Show its result in live mode: a table or a chart.
 
@@ -46,7 +47,20 @@ The README says "No ... server", and design.md lists hosting a server as a non-g
 
 Notes stay plain Quarto ([Python](https://quarto.org/docs/computations/python.html), [R](https://quarto.org/docs/computations/r.html)). A vault renders the same in Quarto without katib.
 
-The wizard keeps one setup cell at the top of the note, hidden by `include: false` ([execution options](https://quarto.org/docs/computations/execution-options.html)):
+A **cell** is a fence whose info string starts `{lang}`: `{python}`, `{r}`, `{bash}`. Python and R cells run; other cells show their code. `{.python}`, `{{python}}` and a plain `python` fence are code with a language: highlighted, never run. A note may mix Python and R cells; each language runs in its own kernel, so they share no variables.
+
+katib reads four [execution options](https://quarto.org/docs/computations/execution-options.html), from a cell's leading option lines (`#|`; `//|`, `%%|` or `--|` in languages whose comments start so) or from the front matter's top-level `execute:` mapping. A cell's lines override the front matter.
+
+| option | `false` means |
+|-|-|
+| `eval` | the cell is not sent; it has no outputs |
+| `echo` | its code is hidden once it has outputs |
+| `output` | its outputs are hidden |
+| `include` | the cell is hidden; it still runs |
+
+Only YAML's `false` turns an option off, so `echo: fenced`, `output: asis` and `eval: [1, 2]` leave it on. katib is not a YAML parser: an indented `#|` line continues the value before it and is skipped, and knitr's inline options (`{r echo=FALSE}`) are not read.
+
+A note that imports once and then calls hides the import:
 
 ````markdown
 ```{python}
@@ -54,17 +68,6 @@ The wizard keeps one setup cell at the top of the note, hidden by `include: fals
 from acme_reports import company
 ```
 ````
-
-In R the setup cell holds only `library()` lines:
-
-````markdown
-```{r}
-#| include: false
-library(acmereports)
-```
-````
-
-A **query cell** is a code cell holding one call with literal arguments only: `company.profitloss(year=2026)` in Python, on a name the setup cell imports; `profitloss(year = 2026)` or `obj$method(...)` in R. katib recognises it by parsing the cell. Any other code cell is a **plain cell**. A note may mix Python and R cells; each language runs in its own kernel, so they share no variables.
 
 ## 4. The compute service
 
@@ -74,7 +77,7 @@ HTTP and JSON, versioned by path. katib uses `reqwest`, which is already a depen
 
 | request | does |
 |-|-|
-| `GET /v1/catalog` | the importable objects, their methods, and each parameter's type, default and allowed values |
+| `GET /v1/catalog` | the importable objects, their methods, and each parameter's type, default and allowed values; the stub's allowlist (section 6). katib does not call it |
 | `POST /v1/run` | runs a notebook's code cells in order; returns the notebook with outputs |
 | `POST /v1/render` | renders a staged note with Quarto, running no code; returns the file |
 
@@ -88,7 +91,7 @@ HTTP and JSON, versioned by path. katib uses `reqwest`, which is already a depen
 
 A small Python application that owns Jupyter kernels through `jupyter_client` and calls the `quarto` binary. It is a separate program, not a katib crate. `compute-stub/stub.py` is that application, simplified: each request starts a kernel per language (IRkernel for R) and stops it after the run, with no pool. Without `jupyter_client` it runs Python cells with `exec` in its own process and refuses R with 501, so `make stub` needs only the standard library.
 
-[q2](https://github.com/quarto-dev/q2), the Rust rewrite of Quarto, is the candidate engine once it is stable. It runs Jupyter and knitr natively, keeps a warm kernel per document, and writes ipynb execution records. It has no HTTP api (`q2 serve` is not implemented), so the service still wraps it. katib does not link q2's crates: they are not on crates.io and the repository pins a nightly toolchain. Its operator installs Python, R, Quarto and the query packages, once, on the server. This removes environment setup from every user's machine, which was the largest risk of running cells locally.
+[q2](https://github.com/quarto-dev/q2), the Rust rewrite of Quarto, is the candidate engine once it is stable. It runs Jupyter and knitr natively, keeps a warm kernel per document, and writes ipynb execution records. It has no HTTP api (`q2 serve` is not implemented), so the service still wraps it. katib does not link q2's crates: they are not on crates.io and the repository pins a nightly toolchain. Its operator installs Python, R, Quarto and the compute packages, once, on the server. This removes environment setup from every user's machine, which was the largest risk of running cells locally.
 
 Over a stock Jupyter Server: its kernel channels are WebSockets, which adds a dependency to katib, and it has no render endpoint, so a custom extension is needed anyway.
 
@@ -104,7 +107,7 @@ Over a stock Jupyter Server: its kernel channels are WebSockets, which adds a de
 
 The same service can run on `localhost` for a user who has the environment, or who needs to work offline. katib does not tell the two cases apart.
 
-**Dev mode** is for writing query packages. `KATIB_COMPUTE=dev` makes katib start `compute-stub/stub.py --dev` on a free loopback port on first use, and use it in place of the vault's `[compute] url`:
+**Dev mode** is for writing compute packages. `KATIB_COMPUTE=dev` makes katib start `compute-stub/stub.py --dev` on a free loopback port on first use, and use it in place of the vault's `[compute] url`:
 
 ```sh
 make venv   # once: compute-stub/.venv with Jupyter, IRkernel and the demo R package
@@ -116,7 +119,7 @@ KATIB_COMPUTE=dev KATIB_COMPUTE_ARGS="--path ~/work/reports --allow reports" mak
 
 - Cells run with this machine's interpreters: Jupyter kernels if `jupyter_client` is installed, else Python in the stub's process and R in one `Rscript` per request (needs the `jsonlite` package; `repr` gives markdown tables). The shell's environment applies, so an activated conda environment or `R_LIBS` reaches them.
 
-- Any cell runs, plain ones included, unasked: there is no catalog check. Packages under `--path`, and beside the stub, are read again on every request, so an edit shows on the next run without a restart.
+- Any cell runs: there is no catalog check. Packages under `--path`, and beside the stub, are read again on every request, so an edit shows on the next run without a restart.
 
 - It is per machine: an environment variable, never vault config. The stub refuses `--dev` on any address but loopback. The status bar says "dev mode".
 
@@ -135,7 +138,7 @@ make image
 make serve-image    # http://127.0.0.1:8765, published on the host's loopback only
 ```
 
-The container keeps synced code away from the user's files: a query cell or a Lua filter sees the bundle and `/tmp`, nothing else. It does not stop network access, since the container must serve HTTP; blocking egress needs an internal Docker network and a proxy in front. For technical users it is local mode: the same image, on `localhost`. A non-technical user's machine does not run it: Docker Desktop needs administrator rights, a virtual machine and several GB, so the service runs elsewhere.
+The container keeps synced code away from the user's files: a cell or a Lua filter sees the bundle and `/tmp`, nothing else. It does not stop network access, since the container must serve HTTP; blocking egress needs an internal Docker network and a proxy in front. For technical users it is local mode: the same image, on `localhost`. A non-technical user's machine does not run it: Docker Desktop needs administrator rights, a virtual machine and several GB, so the service runs elsewhere.
 
 `KATIB_TEST_COMPUTE_URL=http://127.0.0.1:8765 cargo test -p katib compute` runs the end-to-end tests against a running image instead of starting the stub.
 
@@ -143,7 +146,7 @@ The container keeps synced code away from the user's files: a query cell or a Lu
 
 ### 5.1 Contract
 
-Live mode draws markdown and local images only. A query object returns one of:
+Live mode draws markdown and local images only. A cell's output is one of:
 
 | result | MIME type | Python | R |
 |-|-|-|-|
@@ -151,15 +154,13 @@ Live mode draws markdown and local images only. A query object returns one of:
 | chart | `image/png`, `image/svg+xml` | `_repr_png_`, `_repr_svg_` | a plot |
 | text | `text/plain` | `__repr__` | `print` |
 
-katib takes the first type it draws, in that order. An output with only `text/html` draws as a notice that it cannot be shown. pandas and plotly emit HTML by default, so a query package must convert to markdown itself. The catalog's documentation states this.
+katib takes the first type it draws, in that order. An output with only `text/html` draws as a notice that it cannot be shown. pandas and plotly emit HTML by default, so a compute package must convert to markdown itself. The catalog's documentation states this.
 
 ### 5.2 Display
 
-- A query cell off the caret shows its output only. Clicking it opens the wizard with its arguments. This is the one exception to the rule that the caret's block shows its source. Raw mode shows the code.
+- A cell off the caret shows its highlighted code without its option lines, then its outputs, as its options say. The caret's cell shows its source: raw fence lines around its highlighted body. Clicking an output moves the caret to its cell. Raw mode shows the code.
 
-- A plain cell shows its source, then its output.
-
-- The setup cell is hidden in live mode.
+- `echo: false` code shows until the cell has outputs, so a note not yet run is not blank.
 
 - Each output shows its time and a refresh control. Output depends on the data, so a cache keyed on the code goes stale when figures change.
 
@@ -169,15 +170,9 @@ The last response for each note is cached in `.katib/cache/compute/` (ignored), 
 
 A note opens with its cached outputs and runs again in the background. A save that changes any code cell runs again. Offline, the cached outputs stay.
 
-## 6. The wizard
+## 6. The catalog
 
-- "Insert query..." in the menu and the palette lists `/v1/catalog` by object, then method.
-
-- Picking one shows a form, a gpui-kit `Dialog`: a control per parameter. A parameter with allowed values, or a `bool`, gets a `Select`; any other gets a text field. A value becomes a literal of its parameter's type, and the call built from them must pass the query check before it is written, so no typed value can become other code.
-
-- Confirming writes the query cell at the caret and, if missing, the setup cell's import.
-
-- Clicking a query cell's output reopens the form on its arguments; confirming rewrites the call, keeping the cell's options (`#|` lines). The rewrite is refused if the cell changed while the form was open. Arrow keys still reach the cell's code.
+The service lists what it allows. katib wrote cells from it through a wizard until cells became plain Quarto (section 9, step 6); the stub keeps it as its allowlist (section 7).
 
 `GET /v1/catalog` returns JSON:
 
@@ -188,35 +183,29 @@ A note opens with its cached outputs and runs again in the background. A save th
                 "default": 2026, "choices": [2025, 2026]}]}]}]}
 ```
 
-`type` is `int`, `float`, `str` or `bool`; anything else is read as `str`. `label`, `doc`, `default` and `choices` are optional. katib refuses a catalog naming a module, object, method or parameter that a query could not call: not an identifier, or starting with `_`. The stub reads names, types and defaults with `inspect.signature`; a method's `katib` attribute adds labels and allowed values.
+`type` is `int`, `float`, `str` or `bool`; anything else is read as `str`. `label`, `doc`, `default` and `choices` are optional. The stub reads names, types and defaults with `inspect.signature`; a method's `katib` attribute adds labels and allowed values.
 
 ## 7. Trust
 
 The service runs whatever code a request carries. Code in a synced note may have been written on another machine, or by someone else.
 
-- katib runs query cells on open and on refresh.
+- katib sends every cell that runs (section 3) on open and on a save that changes one. It does not check the code: a check by name cannot bound what a synced note runs, since `import os` and `os.system("...")` are one import and one call. The service holds the boundary.
 
-- A query cell is `name(args)` or `name.method(args)`: no deeper attribute, no name starting with `_`, and literal arguments only. Deeper access would let a query reach `__class__` and through it the interpreter.
-
-- In R, katib's check is weaker: `library()` attaches every export of a package, and base functions such as `system` need no library, so katib cannot tell `profitloss(...)` from `system("...")` by name. Any R call with literal arguments, in a note whose setup cell loads a package, runs unasked.
-
-- katib's checks do not bound what a note can run. A synced setup cell can import any module, so `import os` and the query `os.system("...")` pass them. The service holds the boundary.
-
-- **Catalog-only mode**: the service's catalog is its allowlist. A setup cell may import only catalog objects (`from module import name`) or load catalog packages (`library(pkg)`). A query may call only a catalog method or function. Each argument must name a catalog parameter, once, with its type, and be one of its choices if it has any. Anything else is refused with 403 before any kernel starts. A synced note can then choose arguments to code the operator installed, and nothing else. The stub runs only in this mode.
+- **Catalog-only mode**: the service's catalog is its allowlist. A cell may import only catalog objects (`from module import name`), load catalog packages (`library(pkg)`), and call catalog methods or functions. Each argument must name a catalog parameter, once, with its type, and be one of its choices if it has any. Anything else is refused with 403 before any kernel starts, and the whole note gets no outputs. A synced note can then choose arguments to code the operator installed, and nothing else. The stub runs only in this mode.
 
 - The stub checks Python on its syntax tree. It matches R against a strict grammar instead of parsing R, so a construct the grammar lacks is refused, never run.
 
-- katib runs plain cells only when "Run cells" is chosen for that note, on that machine. "Run cells" is not built, and a catalog-only service refuses plain cells anyway. Dev mode (section 4.4) runs them unasked, by choice of the machine's user.
+- Dev mode (section 4.4) runs any cell, by choice of the machine's user.
 
 The service authenticates every request. It must isolate one user's kernels from another's. That is the operator's job, and the reference implementation documents it.
 
 ## 8. Export
 
-An export shows what live mode shows. With a service, katib puts each Python and R cell's cached outputs into the staged note as markdown: a query cell becomes its outputs, a plain cell is followed by them, the setup cell is dropped, and images are copied beside the note. The render then executes nothing. An export waits until every query cell has an output. Over re-running cells inside Quarto: no second run, no code at export time, and the file holds the figures the user checked. q2 presents its execution records the same way.
+An export shows what live mode shows. With a service, katib applies each cell's options to the staged note: its code if `echo`, then its cached outputs as markdown if it runs and `output`, or nothing if `include: false`. Images are copied beside the note. The render then executes nothing. An export waits until every shown cell that runs has an output. Over re-running cells inside Quarto: no second run, no code at export time, and the file holds the figures the user checked. q2 presents its execution records the same way.
 
-Rendering cascades: the local `quarto` if there is one, else the service's `/v1/render`, else an error. Both render plain markdown, so they differ only by Quarto version and installed fonts. "Run and export" stays local, since the service runs only query cells.
+Rendering cascades: the local `quarto` if there is one, else the service's `/v1/render`, else an error. Both render plain markdown, so they differ only by Quarto version and installed fonts. "Run and export" stays local, since a catalog-only service refuses most code.
 
-Running cells has no local fallback. The query package and its data live on the service, so local Python would fail, or show other figures, and would run synced code as the user.
+Running cells has no local fallback. The compute package and its data live on the service, so local Python would fail, or show other figures, and would run synced code as the user.
 
 `Format` adds `revealjs` (one HTML file, resources embedded) and `pptx` ([presentations](https://quarto.org/docs/presentations/)).
 
@@ -224,7 +213,7 @@ Quarto runs Lua filters and shortcodes that front matter names, with or without 
 
 ## 9. Steps
 
-1. Service with `/v1/run`, Python only. katib draws query cell outputs, with the cache. Built against `compute-stub/`; the time and refresh control of section 5.2, and "Run cells" for plain cells, are not.
+1. Service with `/v1/run`, Python only. katib draws cell outputs, with the cache. Built against `compute-stub/`; the time and refresh control of section 5.2 is not.
 
 2. `/v1/catalog` and the wizard. Built against `compute-stub/`.
 
@@ -236,15 +225,17 @@ Quarto runs Lua filters and shortcodes that front matter names, with or without 
 
 5. Catalog-only mode (section 7). Built in the stub; tested on Python and R.
 
+6. Plain Quarto cells: katib draws and exports each cell by its options (section 3) and sends every cell that runs. The wizard, katib's query check and its catalog client are removed: a query cell was a parsed shape, so a small edit changed how a cell drew and whether it ran, with no notice. Built.
+
 ## 10. Open
 
-- **Who writes the query packages and runs the service.** A company's IT, a vendor, or the user. That decides whether the catalog metadata is a public format.
+- **Who writes the compute packages and runs the service.** A company's IT, a vendor, or the user. That decides whether the catalog metadata is a public format.
 
 - **R's engine.** Live mode and "Export" both show IRkernel's outputs, since an export uses the cached ones. Only a local "Run and export" goes through knitr, which can print tables and size plots differently.
 
 - **Committed outputs.** The cache is per machine, so GitHub and a machine without access to the service show the code. Committing each note's ipynb record beside it fixes that, at the cost of a generated file per note and merge conflicts in it. GitHub renders an ipynb, and q2's planned freeze consumes ipynb records. Quarto 1's `freeze` commits outputs under `_freeze/`, but only for a Quarto project ([freeze](https://quarto.org/docs/projects/code-execution.html#freeze)).
 
-- **Records without a live service.** A server or a scheduled job could run the vault's notes and commit their records, and katib would only draw them. That suits a report refreshed nightly, not the wizard's "change the year and see it".
+- **Records without a live service.** A server or a scheduled job could run the vault's notes and commit their records, and katib would only draw them. That suits a report refreshed nightly, not editing a cell and seeing its result.
 
 - **A hosted option.** Posit Connect renders Quarto on a server. Whether its api fits `/v1/render` is unchecked.
 
