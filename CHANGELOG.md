@@ -20,6 +20,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 - **Compute container.** `make image` builds the compute stub with Quarto into one image, and `make serve-image` runs it on `127.0.0.1:8765` as a non-root user with a read-only root filesystem and no capabilities. Synced code it runs, query cells or Quarto's Lua filters, sees the request and nothing of your files. It does not block network access. The image carries Jupyter kernels for Python and R, from Debian (1.14 GB).
 
+- **Drag to move.** Drag a note or folder in the sidebar onto a folder, a note (its folder), or the empty space (the top of the shown tree). The move dialog opens with the destination filled in and lists the links it will update; Enter moves. Over moving on drop: a move rewrites links across the vault and has no undo, so a misdrop should cost one Escape.
+
 ## 0.2.0
 
 ### Added

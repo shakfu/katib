@@ -110,6 +110,23 @@ impl Katib {
         self.prompt_with(naming, title, initial, ok, window, cx);
     }
 
+    /// Ask to move note (or, with `folder`, folder) `from` to `to`, with `to` filled in.
+    pub(super) fn prompt_move(
+        &mut self,
+        from: String,
+        to: String,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (naming, title) = if folder {
+            (Naming::MoveFolder(from), "Move folder")
+        } else {
+            (Naming::Move(from), "Move note")
+        };
+        self.prompt_with(naming, title, to, "Move", window, cx);
+    }
+
     /// Ask for a note name in folder `dir`.
     pub(super) fn prompt_new_in(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt_with(

@@ -4,6 +4,7 @@
 //! The title bar's title sits outside both toolbars. A `Toolbar` prevents the
 //! default of every press on it, which stops the title bar moving the window.
 
+use super::sidebar::{Dragged, DropInto as _};
 use super::*;
 use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _, Sizable as _, TitleBar,
@@ -278,7 +279,22 @@ impl Katib {
                 .strip_prefix("note:")
                 .map(str::to_owned)
                 .or_else(|| pages.get(item.id.as_ref()).cloned());
+            let key = item.id.to_string();
+            // A note row takes drops into its own folder.
+            let dir = match key.strip_prefix("dir:") {
+                Some(dir) => dir.to_owned(),
+                None => key
+                    .strip_prefix("note:")
+                    .and_then(|id| id.rsplit_once('/'))
+                    .map_or(String::new(), |(dir, _)| dir.to_owned()),
+            };
+            let dragged = Dragged {
+                key,
+                label: item.label.clone(),
+            };
             ListItem::new(ix)
+                .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                .with_drop(view.clone(), dir)
                 .w_full()
                 .py_0p5()
                 .px_2()

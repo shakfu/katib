@@ -1,6 +1,7 @@
 //! The sidebar's buttons over the note tree: new note and folder, sort order, auto-reveal of the
 //! open note, collapse all, and leaving a hoist; the open note's breadcrumb trail; and the menu
-//! on its empty space. Hoisting a folder shows only its contents in the tree.
+//! on its empty space. Hoisting a folder shows only its contents in the tree. Dragging a row onto
+//! a folder, a note, or the empty space asks to move it there.
 
 use super::*;
 use gpui_kit::assets::IconName as Extra;
@@ -31,6 +32,27 @@ impl Sort {
     /// Whether an edit can move a note, so the tree is rebuilt after each index sync.
     pub(super) fn by_modified(self) -> bool {
         matches!(self, Sort::ModifiedNew | Sort::ModifiedOld)
+    }
+}
+
+/// A tree row being dragged, by tree key (`note:<id>` or `dir:<path>`); also its drag preview.
+#[derive(Clone)]
+pub(super) struct Dragged {
+    pub(super) key: String,
+    pub(super) label: SharedString,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_0p5()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .child(self.label.clone())
     }
 }
 
@@ -233,16 +255,32 @@ impl Katib {
         )
     }
 
-    /// Wrap `tree` so a right-click on the sidebar's empty space offers a new note or folder.
-    /// A row's own menu stops the click first.
+    /// Ask to move tree row `key` into folder `dir` (empty for the vault root).
+    pub(super) fn drop_into(
+        &mut self,
+        key: &str,
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((from, to, folder)) = drop_path(key, dir) {
+            self.prompt_move(from, to, folder, window, cx);
+        }
+    }
+
+    /// Wrap `tree` so a right-click on the sidebar's empty space offers a new note or folder,
+    /// and a row dropped there moves to the top of the shown tree. A row's own menu or drop
+    /// target takes the event first.
     pub(super) fn sidebar_space(&self, tree: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let hoisted = self.hoist.is_some();
+        let top = self.hoist.clone().unwrap_or_default();
         div()
             .id("sidebar-space")
             .flex_1()
             .min_h_0()
             .child(tree)
+            .with_drop(view.clone(), top)
             .context_menu(move |menu: PopupMenu, _, _| {
                 let item =
                     |label: &'static str, f: fn(&mut Katib, &mut Window, &mut Context<Katib>)| {
@@ -258,6 +296,41 @@ impl Katib {
             })
             .into_any_element()
     }
+}
+
+/// A tree element that takes dropped rows into folder `dir` (empty for the vault root), and
+/// shows that while one hovers that it would move.
+pub(super) trait DropInto: InteractiveElement + Sized {
+    fn with_drop(self, view: Entity<Katib>, dir: String) -> Self {
+        let check = dir.clone();
+        self.can_drop(move |d, _, _| {
+            d.downcast_ref::<Dragged>()
+                .is_some_and(|d| drop_path(&d.key, &check).is_some())
+        })
+        .drag_over::<Dragged>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+        .on_drop(move |d: &Dragged, window, cx| {
+            view.update(cx, |this, cx| this.drop_into(&d.key, &dir, window, cx))
+        })
+    }
+}
+
+impl<E: InteractiveElement> DropInto for E {}
+
+/// For tree row `key` dropped into folder `dir` (empty for the vault root): its path, the path
+/// it moves to, and whether it is a folder. `None` if it would not move or would go inside itself.
+fn drop_path(key: &str, dir: &str) -> Option<(String, String, bool)> {
+    let (from, folder) = match key.strip_prefix("dir:") {
+        Some(path) => (path, true),
+        None => (key.strip_prefix("note:")?, false),
+    };
+    let name = from.rsplit('/').next()?;
+    let to = if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    };
+    let inside = folder && (dir == from || dir.starts_with(&format!("{from}/")));
+    (to != from && !inside).then(|| (from.to_owned(), to, folder))
 }
 
 /// The rows inside folder `dir`, taken from the vault's rows `items`; none if `dir` is gone.
@@ -286,7 +359,30 @@ fn crumbs(dir: &str) -> Vec<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HashMap, HashSet, NoteRow, Sort, build_tree, crumbs, subtree};
+    use super::{HashMap, HashSet, NoteRow, Sort, build_tree, crumbs, drop_path, subtree};
+
+    #[test]
+    fn a_dropped_row_moves_into_the_folder_by_its_name() {
+        let to = drop_path;
+        assert_eq!(
+            to("note:a/n", "b/c"),
+            Some(("a/n".into(), "b/c/n".into(), false))
+        );
+        assert_eq!(to("note:a/n", ""), Some(("a/n".into(), "n".into(), false)));
+        assert_eq!(to("dir:a/b", "x"), Some(("a/b".into(), "x/b".into(), true)));
+        assert_eq!(to("dir:a/b", ""), Some(("a/b".into(), "b".into(), true)));
+    }
+
+    #[test]
+    fn a_drop_that_moves_nothing_or_into_itself_is_refused() {
+        assert_eq!(drop_path("note:a/n", "a"), None);
+        assert_eq!(drop_path("note:n", ""), None);
+        assert_eq!(drop_path("dir:a/b", "a"), None);
+        assert_eq!(drop_path("dir:a", "a"), None);
+        assert_eq!(drop_path("dir:a", "a/b"), None);
+        assert!(drop_path("dir:a", "ab").is_some());
+        assert_eq!(drop_path("other", "a"), None);
+    }
 
     #[test]
     fn crumbs_name_each_folder_on_the_path() {

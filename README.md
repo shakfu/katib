@@ -54,6 +54,8 @@ Built in Rust on [gpui-kit](https://gpui-kit.com). Runs on macOS, Linux and Wind
 
 - Buttons over the tree: new note, new folder, sort order, auto-reveal of the open note, collapse all.
 
+- Drag a note or folder in the tree onto a folder to move it there. The move dialog opens, filled in, to confirm.
+
 - "Hoist folder" in a folder's menu shows only that folder in the tree. A breadcrumb trail over the note links its folders; click one to hoist it.
 
 - Delete moves the note to `.katib/trash/`.
