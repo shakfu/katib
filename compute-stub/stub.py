@@ -327,8 +327,10 @@ def run(nb, allowed, allowed_r):
     else:
         bound, loaded = {}, set()
         catalog_py = methods(python_catalog(allowed), lambda o: (o["module"], o["name"]))
-        catalog_r = methods(r_info(allowed_r)["objects"] if groups["r"] else [],
-                            lambda o: o["module"])
+        info = r_info(allowed_r) if groups["r"] else {"objects": []}
+        if info is None:
+            raise Unavailable("R cells need an R that can list the catalog, which this service lacks")
+        catalog_r = methods(info["objects"], lambda o: o["module"])
         for cell in cells:
             if cell_language(cell) == "python":
                 check_python(ast.parse(cell_source(cell)), catalog_py, bound)
@@ -514,14 +516,19 @@ cat(jsonlite::toJSON(list(objects = objects), auto_unbox = TRUE, null = "null"))
 
 @functools.cache
 def r_info(allowed_r):
-    """The R packages' catalog objects; they do not change while serving."""
+    """The R packages' catalog objects; they do not change while serving. None when
+    Rscript cannot list them, such as without jsonlite: the service then has no R."""
     if not allowed_r:
         return {"objects": []}
-    done = subprocess.run(["Rscript", "--no-save", "--no-restore", "-e", R_CATALOG, *allowed_r],
-                          capture_output=True, text=True, timeout=60)
-    if done.returncode != 0:
-        raise RuntimeError("Rscript failed: " + done.stderr.strip()[-600:])
-    return {"objects": json.loads(done.stdout)["objects"]}
+    try:
+        done = subprocess.run(["Rscript", "--no-save", "--no-restore", "-e", R_CATALOG,
+                               *allowed_r], capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            raise RuntimeError(done.stderr.strip()[-600:])
+        return {"objects": json.loads(done.stdout)["objects"]}
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError) as e:
+        print(f"stub: no R catalog, so no R: {e}", file=sys.stderr)
+        return None
 
 
 def catalog(allowed, allowed_r):
@@ -529,7 +536,7 @@ def catalog(allowed, allowed_r):
         forget_packages()
     objects = list(python_catalog(tuple(sorted(allowed))))
     if "r" in kernels() or shutil.which("Rscript"):
-        objects += r_info(tuple(sorted(allowed_r)))["objects"]
+        objects += (r_info(tuple(sorted(allowed_r))) or {"objects": []})["objects"]
     return {"objects": objects}
 
 
