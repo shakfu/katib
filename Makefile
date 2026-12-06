@@ -1,10 +1,18 @@
-.PHONY: build test check run venv dev stub image serve-image
+.PHONY: build test test-rust test-stub check run venv dev stub image serve-image
 
 build:
 	cargo build --workspace
 
+# Both suites run even if one fails; `make test` fails if either does.
 test:
+	$(MAKE) -k test-rust test-stub
+
+test-rust:
 	cargo test --workspace
+
+# Needs uv; installs pytest only, not the kernels.
+test-stub:
+	uv run --project compute-stub --only-group dev pytest -q compute-stub
 
 check:
 	cargo fmt --all --check

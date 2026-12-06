@@ -558,7 +558,8 @@ def render(request):
     to, output = request.get("to"), request.get("output", "")
     if to not in FORMATS:
         raise ValueError(f"format {to!r} is not offered")
-    if not re.fullmatch(r"[\w.-]+", output) or output.startswith("."):
+    # A leading "-" reaches pandoc as options: "-dx.yml" loads a defaults file.
+    if not re.fullmatch(r"[\w.-]+", output) or output.startswith((".", "-")):
         raise ValueError(f"output name {output!r} is not allowed")
     with tempfile.TemporaryDirectory(prefix="katib-render-") as tmp:
         root = Path(tmp).resolve()
@@ -567,11 +568,12 @@ def render(request):
             if path is None:
                 raise ValueError(f"file path {rel!r} is outside the bundle")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(base64.b64decode(data))
+            path.write_bytes(base64.b64decode(data, validate=True))
         source = inside(root, request.get("input"))
         if source is None or not source.is_file():
             raise ValueError("the bundle has no such input")
-        args = [quarto, "render", source.name, "--to", to, "--output", output, "--no-execute"]
+        # "./" so Quarto does not read a name starting with "-" as an option.
+        args = [quarto, "render", f"./{source.name}", "--to", to, "--output", output, "--no-execute"]
         if request.get("embed_resources"):
             args.append("--embed-resources")
         if request.get("metadata_file") is not None:
@@ -613,7 +615,15 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def body(self, limit):
-        length = int(self.headers.get("content-length", 0))
+        values = self.headers.get_all("content-length") or []
+        if not values:
+            self.send(411, "content-length is required\n")
+            return None
+        # RFC 9110 8.6: 1*DIGIT. int() alone also takes "-1", "+1", " 1" and "1_0".
+        if len(values) > 1 or not (values[0].isascii() and values[0].isdigit()):
+            self.send(400, "content-length must be one non-negative integer\n")
+            return None
+        length = int(values[0])
         if length > limit:
             self.send(413, "request too large\n")
             return None

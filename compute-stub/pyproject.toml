@@ -10,6 +10,15 @@ dependencies = [
     "ipykernel>=6.17",
 ]
 
+# `make test` installs only this group: the tests need no kernels.
+[dependency-groups]
+dev = ["pytest>=8"]
+
 [tool.uv]
 # A script folder, not a package to build.
 package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets the tests `import stub`.
+pythonpath = ["."]

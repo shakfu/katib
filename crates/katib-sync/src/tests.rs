@@ -1,6 +1,6 @@
 //! Two clones of one bare repository in a temporary directory, one per
-//! simulated machine (design.md section 9). Git runs with the user's global
-//! and system config disabled, so signing or hooks there cannot interfere.
+//! simulated machine (design.md section 9). Git runs with the user's global,
+//! system and environment config disabled, so signing or hooks there cannot interfere.
 
 use std::{fs, path::PathBuf, process::Command};
 
@@ -27,6 +27,9 @@ fn env() -> Vec<(String, String)> {
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
+        // Config passed in the environment, as `git -c` and some sandboxes do.
+        ("GIT_CONFIG_COUNT", "0"),
+        ("GIT_CONFIG_PARAMETERS", ""),
         ("GIT_AUTHOR_NAME", "test"),
         ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
         ("GIT_COMMITTER_NAME", "test"),

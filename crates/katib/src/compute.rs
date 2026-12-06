@@ -435,6 +435,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("n")).unwrap();
         let note = "# Board\n\n```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n```{python}\n#| echo: false\ncompany.profitloss(year=2025)\n```\n";
         std::fs::write(dir.join("n/board.md"), note).unwrap();
+        std::fs::write(dir.join("n/-draft.md"), "dash\n").unwrap();
+        std::fs::write(dir.join("n/my note.md"), "space\n").unwrap();
         let vault = katib_core::Vault::open(&dir).unwrap();
         let mut index = katib_core::Index::open(&vault).unwrap();
         index.sync(&vault).unwrap();
@@ -469,6 +471,17 @@ mod tests {
         .unwrap();
         assert!(pptx.starts_with(b"PK"), "a pptx is a zip");
         drop(staged);
+        // Names Quarto would read as options, or the stub's output check refuses.
+        for (id, text) in [("n/-draft", "dash"), ("n/my note", "space")] {
+            let staged = export::stage(&vault, &index, id).unwrap();
+            let bytes = render(
+                &stub.url,
+                None,
+                export::bundle(&staged, Format::Gfm).unwrap(),
+            )
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(String::from_utf8_lossy(&bytes).contains(text), "{id}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
 
         for (bundle, why) in [

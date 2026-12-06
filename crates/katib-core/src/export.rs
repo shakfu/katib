@@ -381,7 +381,8 @@ pub fn render(
     let mut cmd = Command::new(quarto);
     cmd.current_dir(cwd)
         .arg("render")
-        .arg(staged.input.file_name().unwrap_or_default())
+        // `./` so Quarto does not read a name starting with `-` as an option.
+        .arg(Path::new(".").join(staged.input.file_name().unwrap_or_default()))
         .args(["--to", format.to(), "--output", &output]);
     if format.embeds() {
         cmd.arg("--embed-resources");
@@ -454,10 +455,19 @@ pub fn save(staged: &Staged, format: Format, bytes: &[u8]) -> Result<PathBuf, Ex
 }
 
 impl Staged {
-    /// The output's file name, beside the staged note.
+    /// The output's file name, beside the staged note, not taken by a staged file.
+    /// Not the note's name: Quarto reads a leading `-` as options, and the compute
+    /// stub refuses spaces.
     fn output(&self, format: Format) -> String {
-        let stem = self.input.file_stem().unwrap_or_default().to_string_lossy();
-        format!("{stem}.{}", format.ext())
+        let dir = self.input.parent().unwrap_or(&self.dir);
+        let ext = format.ext();
+        (0..)
+            .map(|n| match n {
+                0 => format!("katib-output.{ext}"),
+                n => format!("katib-output-{n}.{ext}"),
+            })
+            .find(|name| !dir.join(name).exists())
+            .unwrap_or_default()
     }
 
     /// Write the staged note, plain unless `execute`, and the vault's Quarto defaults.
@@ -833,7 +843,7 @@ mod tests {
         assert_eq!(v["input"], "n/note.qmd");
         assert_eq!(
             (v["to"].as_str(), v["output"].as_str()),
-            (Some("pptx"), Some("note.pptx"))
+            (Some("pptx"), Some("katib-output.pptx"))
         );
         assert_eq!(v["embed_resources"], false);
         assert_eq!(v["metadata_file"], DEFAULTS);
@@ -855,6 +865,35 @@ mod tests {
         let saved = save(&staged, Format::Pptx, b"PK").unwrap();
         assert_eq!(saved, vault.root().join(".katib/out/n/note.pptx"));
         assert_eq!(fs::read(saved).unwrap(), b"PK");
+    }
+
+    #[test]
+    fn the_output_name_skips_a_staged_file_of_that_name() {
+        let (_d, vault, index) = setup(
+            "export-output-name",
+            &[
+                (
+                    "n/note.md",
+                    "[a](katib-output.pptx) [b](katib-output-1.pptx)\n",
+                ),
+                ("n/katib-output.pptx", "a"),
+                ("n/katib-output-1.pptx", "b"),
+            ],
+        );
+        let staged = stage(&vault, &index, "n/note").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&bundle(&staged, Format::Pptx).unwrap()).unwrap();
+        assert_eq!(v["output"], "katib-output-2.pptx");
+        assert!(
+            v["files"]["n/katib-output.pptx"].is_string(),
+            "{}",
+            v["files"]
+        );
+        assert_eq!(
+            v["output"].as_str(),
+            Some(staged.output(Format::Pptx).as_str())
+        );
+        assert_eq!(staged.output(Format::Docx), "katib-output.docx");
     }
 
     #[test]
@@ -1024,6 +1063,25 @@ mod tests {
             let out = render(&staged, Format::Gfm, true, &no).unwrap();
             let text = fs::read_to_string(&out).unwrap();
             assert!(text.contains("from the vault"), "{text}");
+        }
+    }
+
+    /// Runs only where Quarto is installed.
+    #[test]
+    fn quarto_renders_notes_named_like_options_or_with_spaces() {
+        if find_quarto().is_none() {
+            return;
+        }
+        let (_d, vault, index) = setup(
+            "export-names",
+            &[("n/-draft.md", "dash\n"), ("n/my note.md", "space\n")],
+        );
+        let no = AtomicBool::new(false);
+        for (id, text) in [("n/-draft", "dash"), ("n/my note", "space")] {
+            let staged = stage(&vault, &index, id).unwrap();
+            let out = render(&staged, Format::Gfm, false, &no).unwrap();
+            assert_eq!(out, vault.root().join(format!(".katib/out/{id}.md")));
+            assert!(fs::read_to_string(&out).unwrap().contains(text), "{id}");
         }
     }
 }

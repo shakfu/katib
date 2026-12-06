@@ -25,3 +25,5 @@ rustc-ice-*.txt
 
 # The compute stub's local Python and R environment (`make venv`)
 compute-stub/.venv/
+compute-stub/**/__pycache__/
+compute-stub/.pytest_cache/
