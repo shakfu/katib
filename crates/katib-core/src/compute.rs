@@ -307,20 +307,23 @@ pub fn load(vault: &Vault, id: &str) -> Option<Record> {
 /// since a request carries the note's code and the access token.
 pub fn check_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
-    let (rest, tls) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
-        (Some(rest), _) => (rest, true),
-        (_, Some(rest)) => (rest, false),
-        _ => return Err(format!("{url}: a compute URL starts with https://")),
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    if host.is_empty() || url.contains(char::is_whitespace) {
+    if url.contains(char::is_whitespace) {
         return Err(format!("{url}: not a URL"));
     }
-    if !tls && !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+    let parsed = url::Url::parse(url).map_err(|e| format!("{url}: not a URL ({e})"))?;
+    let tls = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return Err(format!("{url}: a compute URL starts with https://")),
+    };
+    let host = parsed.host_str().unwrap_or("");
+    if host.is_empty() {
+        return Err(format!("{url}: not a URL"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{url}: a compute URL cannot carry credentials"));
+    }
+    if !tls && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
         return Err(format!(
             "{url}: use https:// for a service on another machine"
         ));
@@ -580,6 +583,12 @@ mod tests {
         assert!(check_url("http://[::1]:8765").is_ok());
         assert!(check_url("http://c.example.com").is_err());
         assert!(check_url("http://localhost.evil.com").is_err());
+        assert!(check_url("http://localhost:80@evil.com").is_err());
+        assert!(check_url("http://user:pass@localhost:80@evil.com/x").is_err());
+        assert!(check_url("http://127.0.0.1@evil.com").is_err());
+        assert!(check_url("http://[::1]@evil.com").is_err());
+        assert!(check_url("http://user@localhost").is_err());
+        assert!(check_url("https://:pass@c.example.com").is_err());
         assert!(check_url("ftp://x").is_err());
         assert!(check_url("https://").is_err());
     }
