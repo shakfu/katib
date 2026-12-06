@@ -51,7 +51,7 @@ impl Service {
     /// UI thread.
     pub fn endpoint(&self) -> Result<(String, Option<String>), String> {
         match self {
-            Self::Url(url) => Ok((url.clone(), token())),
+            Self::Url(url) => Ok((url.clone(), token(url)?)),
             Self::Dev => dev_url().map(|url| (url, None)),
         }
     }
@@ -206,14 +206,42 @@ fn request(
     })
 }
 
-/// This machine's access token, from `compute.key` in its config folder. Never in the
-/// vault: a token must not be committed.
-pub fn token() -> Option<String> {
-    let dir = katib_agent::machine::config_dir()?;
-    fs::read_to_string(dir.join("compute.key"))
-        .ok()
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
+/// This machine's access token for the service at `url`, from `compute.key` in its config
+/// folder. Never in the vault: a token must not be committed, and the vault must not choose
+/// where it goes.
+pub fn token(url: &str) -> Result<Option<String>, String> {
+    let Some(dir) = katib_agent::machine::config_dir() else {
+        return Ok(None);
+    };
+    match fs::read_to_string(dir.join("compute.key")) {
+        Ok(keys) => token_for(&keys, url),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The token `keys` binds to `url`'s origin (scheme, host and port). Each line of `keys` is
+/// `<service url> <token>`; blank lines and `#` comments are skipped.
+fn token_for(keys: &str, url: &str) -> Result<Option<String>, String> {
+    let origin = |u: &str| reqwest::Url::parse(u).map(|u| u.origin());
+    let want = origin(url).map_err(|e| format!("compute url {url}: {e}"))?;
+    for line in keys.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((service, token)) = line.split_once(char::is_whitespace) else {
+            return Err(
+                "compute.key: write each token as `<service url> <token>`, so it \
+                        goes only to that service"
+                    .into(),
+            );
+        };
+        match origin(service) {
+            Ok(o) if o == want => return Ok(Some(token.trim().to_owned())),
+            Ok(_) => {}
+            Err(e) => return Err(format!("compute.key: {service}: {e}")),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -529,6 +557,25 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("package stats is not in the catalog"), "{err}");
+    }
+
+    #[test]
+    fn a_token_goes_only_to_the_service_it_names() {
+        let keys = "# work\nhttps://c.example.com t0k\n\nhttp://127.0.0.1:8765  local\n";
+        let token = |url| token_for(keys, url).unwrap();
+        assert_eq!(token("https://c.example.com").as_deref(), Some("t0k"));
+        assert_eq!(token("https://c.example.com:443/v").as_deref(), Some("t0k"));
+        assert_eq!(token("http://127.0.0.1:8765").as_deref(), Some("local"));
+        // Another host, scheme or port gets nothing.
+        assert_eq!(token("https://evil.example.com"), None);
+        assert_eq!(token("http://c.example.com"), None);
+        assert_eq!(token("https://c.example.com:8443"), None);
+        assert_eq!(token("http://127.0.0.1:9999"), None);
+        assert_eq!(token_for("", "https://c.example.com").unwrap(), None);
+        // A bare token, as compute.key held before, names no service: it is not sent.
+        let err = token_for("t0k\n", "https://c.example.com").unwrap_err();
+        assert!(err.contains("<service url> <token>"), "{err}");
+        assert!(token_for("c.example.com t0k", "https://c.example.com").is_err());
     }
 
     #[test]

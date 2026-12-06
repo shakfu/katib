@@ -196,7 +196,7 @@ company.profitloss(year=2026)
 ```
 ````
 
-Moving the caret into a cell, or clicking its output, shows its source. `{.python}`, `{{python}}` and plain fences are highlighted and never run. "Export" shows each cell as live mode does, in any format including slides and PowerPoint. The access token, if the service needs one, goes in `compute.key` in the machine's config folder.
+Moving the caret into a cell, or clicking its output, shows its source. `{.python}`, `{{python}}` and plain fences are highlighted and never run. "Export" shows each cell as live mode does, in any format including slides and PowerPoint. The access token, if the service needs one, goes in `compute.key` in the machine's config folder, as `<service url> <token>`; katib sends it only to that service.
 
 For development: `make venv` builds a local environment with uv (Jupyter, IRkernel, the demo packages), and `make dev` runs cells with it, any cell, unchecked; `make stub` runs a stub service with demo packages, and `make image` and `make serve-image` run it in a container. Design: [docs/dev/computations.md](docs/dev/computations.md).
 

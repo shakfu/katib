@@ -99,7 +99,7 @@ Over a stock Jupyter Server: its kernel channels are WebSockets, which adds a de
 
 - `.katib/config.toml`, committed: `[compute] url = "https://compute.example.com"`. Every clone uses the same service.
 
-- `dirs::config_dir()/katib/compute.key`, per machine: the access token, sent as `Authorization: Bearer`. Tokens are never committed, the same rule as agent keys (design.md section 8.1).
+- `dirs::config_dir()/katib/compute.key`, per machine: access tokens, one `<service url> <token>` per line, sent as `Authorization: Bearer`. A token goes only to a service whose scheme, host and port match its line. The vault's `url` is synced, so it must not choose where a token goes. Tokens are never committed, the same rule as agent keys (design.md section 8.1).
 
 - TLS is required, except for `localhost`.
 
