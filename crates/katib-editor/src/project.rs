@@ -996,7 +996,11 @@ mod tests {
     /// A record from a response holding `cells` as (code, outputs).
     fn record(cells: &[(&str, &[Output])]) -> Record {
         // Markdown and text outputs write no file; the vault only satisfies the signature.
-        let dir = std::env::temp_dir().join(format!("katib-test-project-{}", std::process::id()));
+        // A directory per call: tests run in parallel, and each removes its own.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("katib-test-project-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let vault = katib_core::Vault::open(&dir).unwrap();
         let cells: Vec<_> = cells

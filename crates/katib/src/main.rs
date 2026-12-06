@@ -7,6 +7,14 @@ mod compute;
 mod pane;
 mod vaults;
 
+/// A temporary directory path unique to this process and call.
+#[cfg(test)]
+fn test_dir(name: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("katib-test-{name}-{}-{n}", std::process::id()))
+}
+
 use std::borrow::Cow;
 
 use std::{env, ffi::OsString, path::PathBuf, process};

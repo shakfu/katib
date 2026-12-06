@@ -295,7 +295,7 @@ mod tests {
         let note = "```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n```{python}\ncompany.profitloss(year=2026)\n```\n";
         let cells = katib_core::compute::note_cells(note);
         let ipynb = run(&url, None, katib_core::compute::notebook(&cells)).unwrap();
-        let dir = std::env::temp_dir().join(format!("katib-test-stub-{}", std::process::id()));
+        let dir = crate::test_dir("stub");
         std::fs::create_dir_all(&dir).unwrap();
         let vault = katib_core::Vault::open(&dir).unwrap();
         let record = katib_core::compute::read_record(&vault, &ipynb).unwrap();
@@ -403,7 +403,7 @@ mod tests {
         let Some(stub) = Stub::start() else {
             return eprintln!("python3 not found; skipped");
         };
-        let dir = std::env::temp_dir().join(format!("katib-test-render-{}", std::process::id()));
+        let dir = crate::test_dir("render");
         std::fs::create_dir_all(dir.join("n")).unwrap();
         let note = "# Board\n\n```{python}\n#| include: false\nfrom acme_reports import company\n```\n\n```{python}\n#| echo: false\ncompany.profitloss(year=2025)\n```\n";
         std::fs::write(dir.join("n/board.md"), note).unwrap();
@@ -482,7 +482,7 @@ mod tests {
         let note = "# Board\n\n```{r}\n#| include: false\nlibrary(acmereports)\n```\n\n```{r}\nprofitloss(year = 2025, unit = \"m\")\n```\n";
         let cells = compute::note_cells(note);
         let ipynb = run(&stub.url, None, compute::notebook(&cells)).unwrap();
-        let dir = std::env::temp_dir().join(format!("katib-test-r-{}", std::process::id()));
+        let dir = crate::test_dir("r");
         std::fs::create_dir_all(&dir).unwrap();
         let vault = katib_core::Vault::open(&dir).unwrap();
         let record = compute::read_record(&vault, &ipynb).unwrap();

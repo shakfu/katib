@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_new_folder_is_its_page_and_never_an_existing_folder() {
-        let root = std::env::temp_dir().join(format!("katib-new-folder-{}", std::process::id()));
+        let root = crate::test_dir("new-folder");
         std::fs::create_dir_all(root.join("old")).unwrap();
         let vault = katib_core::Vault::open(&root).unwrap();
         let page = |p: &str| new_folder_page(&vault, p);

@@ -16,6 +16,13 @@ impl Drop for Fixture {
     }
 }
 
+/// A temporary directory path unique to this process and call.
+fn temp_dir(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("katib-sync-{name}-{}-{n}", std::process::id()))
+}
+
 fn env() -> Vec<(String, String)> {
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -47,7 +54,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 impl Fixture {
     /// A bare remote with one commit holding `files`, and clones `a` and `b`.
     fn new(name: &str, files: &[(&str, &str)]) -> (Self, Repo, Repo) {
-        let dir = std::env::temp_dir().join(format!("katib-sync-{name}-{}", std::process::id()));
+        let dir = temp_dir(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         git(
@@ -192,7 +199,7 @@ fn temp_files_and_subdirectories() {
             .unwrap()
             .is_none()
     );
-    let outside = std::env::temp_dir().join(format!("katib-sync-none-{}", std::process::id()));
+    let outside = temp_dir("none");
     fs::create_dir_all(&outside).unwrap();
     // A temp directory is not inside a repository on any normal setup.
     assert!(Repo::open_with_env(&outside, env()).unwrap().is_none());

@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn the_last_vault_is_remembered_while_it_exists() {
-        let base = std::env::temp_dir().join(format!("katib-test-vaults-{}", std::process::id()));
+        let base = crate::test_dir("vaults");
         let (config, vault) = (base.join("config"), base.join("vault"));
         std::fs::create_dir_all(&vault).unwrap();
         assert_eq!(last_in(&config), None);
