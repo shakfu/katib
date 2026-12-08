@@ -1,9 +1,15 @@
 //! The sidebar's buttons over the note tree: new note and folder, sort order, auto-reveal of the
-//! open note, collapse all, and leaving a hoist; the open note's breadcrumb trail; and the menu
+//! open note, collapse all, showing the vault folder in the file manager, and leaving a hoist; the open note's breadcrumb trail; and the menu
 //! on its empty space. Hoisting a folder shows only its contents in the tree. Dragging a row onto
 //! a folder, a note, or the empty space asks to move it there.
 
 use super::*;
+
+const OPEN_VAULT_TIP: &str = if cfg!(target_os = "macos") {
+    "Show vault in Finder"
+} else {
+    "Show vault in file manager"
+};
 use gpui_kit::assets::IconName as Extra;
 use gpui_kit::component::{
     Selectable as _, Sizable as _,
@@ -23,8 +29,8 @@ pub(super) enum Sort {
 
 impl Sort {
     const ALL: [(Sort, &'static str); 4] = [
-        (Sort::TitleAz, "Title (A to Z)"),
-        (Sort::TitleZa, "Title (Z to A)"),
+        (Sort::TitleAz, "Name (A to Z)"),
+        (Sort::TitleZa, "Name (Z to A)"),
         (Sort::ModifiedNew, "Modified (new to old)"),
         (Sort::ModifiedOld, "Modified (old to new)"),
     ];
@@ -189,6 +195,10 @@ impl Katib {
             .child(
                 button("side-collapse", Extra::ChevronsDownUp, "Collapse all")
                     .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+            )
+            .child(
+                button("side-open-vault", Extra::FolderOpen, OPEN_VAULT_TIP)
+                    .on_click(cx.listener(|this, _, _, cx| cx.open_with_system(this.vault.root()))),
             )
             .when(self.hoist.is_some(), |row| {
                 row.child(

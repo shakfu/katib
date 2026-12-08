@@ -340,7 +340,7 @@ impl Katib {
                 .py_1()
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.muted))
-                .child(div().text_sm().child(b.title.clone()))
+                .child(div().text_sm().child(note_name(&b.src).to_owned()))
                 .child(
                     div()
                         .text_xs()

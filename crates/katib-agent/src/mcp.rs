@@ -14,7 +14,7 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 
 const INSTRUCTIONS: &str = "Tools for a katib vault: a folder of markdown notes. A note is named \
 by its id, its path in the vault without `.md`, such as `projects/katib`. Notes link with \
-`[[Title]]` or `[[id#Heading|label]]` wiki links and with relative markdown links; `move` rewrites \
+`[[name]]` (the file name) or `[[id#Heading|label]]` wiki links and with relative markdown links; `move` rewrites \
 them, so use it rather than writing a copy. Replacing a note requires reading it first, and fails \
 if it changed since.";
 

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use crate::{
     Link, LinkKind, Vault, VaultError,
     note::{self, Note},
-    paths::{page_folder, relative_path},
+    paths::{note_name, page_folder, relative_path},
     vault::Entry,
 };
 
@@ -139,8 +139,10 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
     pub id: String,
+    /// The note's name, as [`crate::paths::note_name`] gives it.
+    pub name: String,
     pub title: String,
-    /// What to write between `[[` and `]]`: the title when it names this note
+    /// What to write between `[[` and `]]`: the file name when it names this note
     /// alone, else the id.
     pub reference: String,
 }
@@ -369,8 +371,10 @@ impl Index {
         }
     }
 
-    /// By path, then folder page (`dir/README` for `dir`), then title, then
-    /// file name; case is ignored.
+    /// By path, then folder page (`dir/README` for `dir`), then file name, then title; case
+    /// is ignored. A file name shared by several notes gives way to a title naming one.
+    /// File name before title, so a link katib writes by name is not taken by another note's
+    /// title.
     pub fn resolve_wiki(&self, target: &str) -> Result<Target> {
         let written = target.trim();
         let folder = written.ends_with('/');
@@ -383,18 +387,23 @@ impl Index {
         let rules = [
             ("id_key", &key),
             ("id_key", &page),
-            ("title_key", &key),
             ("name_key", &key),
+            ("title_key", &key),
         ];
         // `dir/` names only the folder's page.
         let rules = if folder { &rules[1..2] } else { &rules[..] };
+        let mut shared_name = None;
         for &(column, key) in rules {
             let mut ids = self.ids_where(column, key)?;
             match ids.len() {
                 0 => continue,
                 1 => return Ok(Target::Note(ids.remove(0))),
+                _ if column == "name_key" => shared_name = Some(ids),
                 _ => return Ok(Target::Ambiguous(ids)),
             }
+        }
+        if let Some(ids) = shared_name {
+            return Ok(Target::Ambiguous(ids));
         }
         Ok(Target::Missing(if folder {
             format!("{name}/README")
@@ -414,8 +423,8 @@ impl Index {
         Ok(ids)
     }
 
-    /// Notes whose title or id contains `query`, ignoring case: title prefixes
-    /// first, then by title. Each comes with the reference that names it.
+    /// Notes whose file name, title or id contains `query`, ignoring case: file name
+    /// prefixes first, then by file name. Each comes with the reference that names it.
     pub fn complete(&self, query: &str, limit: usize) -> Result<Vec<Suggestion>> {
         let key = query.trim().to_lowercase();
         let escaped = key
@@ -426,7 +435,7 @@ impl Index {
             "SELECT id, title FROM notes
              WHERE title_key LIKE '%' || ?1 || '%' ESCAPE '\\'
                 OR id_key LIKE '%' || ?1 || '%' ESCAPE '\\'
-             ORDER BY title_key LIKE ?1 || '%' ESCAPE '\\' DESC, title_key, id
+             ORDER BY name_key LIKE ?1 || '%' ESCAPE '\\' DESC, name_key, id
              LIMIT ?2",
         )?;
         let rows: Vec<(String, String)> = stmt
@@ -436,9 +445,18 @@ impl Index {
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
             .map(|(id, title)| {
-                let unique = self.resolve_wiki(&title)? == Target::Note(id.clone());
-                let reference = if unique { title.clone() } else { id.clone() };
+                // A folder page by its folder's name, else a note by its file name.
+                let name = note_name(&id).to_owned();
+                let file = id.rsplit('/').next().unwrap_or(&id);
+                let mut reference = id.clone();
+                for candidate in [name.as_str(), file] {
+                    if self.resolve_wiki(candidate)? == Target::Note(id.clone()) {
+                        reference = candidate.to_owned();
+                        break;
+                    }
+                }
                 Ok(Suggestion {
+                    name,
                     id,
                     title,
                     reference,
@@ -999,6 +1017,8 @@ mod tests {
                 ("dir/b.md", "# Beta\n"),
                 ("other/b.md", "# Bee\n"),
                 ("c.md", "# b\n"),
+                ("zeta.md", ""),
+                ("e.md", "# zeta\n"),
             ],
         );
         let titles: Vec<_> = index
@@ -1007,12 +1027,15 @@ mod tests {
             .into_iter()
             .map(|n| n.title)
             .collect();
-        assert_eq!(titles, ["Alpha", "b", "Beta", "Bee"]);
+        assert_eq!(titles, ["Alpha", "b", "Beta", "zeta", "Bee", "zeta"]);
         let r = |t: &str| index.resolve("a", &wiki(t)).unwrap();
         assert_eq!(r("dir/B"), Target::Note("dir/b".into()));
         assert_eq!(r("alpha"), Target::Note("a".into()));
-        // The title "b" wins over the two file names "b".
+        // The file name "b" is shared, so the title "b" names the note.
         assert_eq!(r("B"), Target::Note("c".into()));
+        // A file name naming one note wins over another note's title.
+        assert_eq!(r("c"), Target::Note("c".into()));
+        assert_eq!(r("zeta"), Target::Note("zeta".into()));
         assert_eq!(r("Nope"), Target::Missing("Nope".into()));
     }
 
@@ -1269,21 +1292,45 @@ mod tests {
             .into_iter()
             .map(|s| (s.id, s.reference))
             .collect();
-        // Title prefixes first; a unique title is the reference.
+        // File name prefixes first; a unique file name is the reference.
         assert_eq!(
             got,
             [
-                ("projects/katib".to_owned(), "Katib design".to_owned()),
-                ("katib-notes".to_owned(), "Notes on katib".to_owned()),
+                ("projects/katib".to_owned(), "katib".to_owned()),
+                ("katib-notes".to_owned(), "katib-notes".to_owned()),
             ]
         );
-        // A shared title would resolve to neither note, so the id is used.
+        // A title still finds the note, and the reference is still its file name.
         let same: Vec<_> = index.complete("same", 10).unwrap();
         assert_eq!(
             same.iter()
                 .map(|s| s.reference.as_str())
                 .collect::<Vec<_>>(),
             ["a", "b"]
+        );
+        let shared = vault(
+            "complete-shared",
+            &[
+                ("x/n.md", "# One\n"),
+                ("y/n.md", "# Two\n"),
+                ("p/README.md", ""),
+            ],
+        );
+        let refs: Vec<_> = shared
+            .2
+            .complete("", 10)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.name, s.reference))
+            .collect();
+        // A shared file name would resolve to neither note, so the id is used.
+        assert_eq!(
+            refs,
+            [
+                ("n".to_owned(), "x/n".to_owned()),
+                ("n".to_owned(), "y/n".to_owned()),
+                ("p".to_owned(), "p".to_owned()),
+            ]
         );
         // LIKE wildcards in the query are literal.
         assert_eq!(index.complete("%", 10).unwrap().len(), 1);

@@ -26,7 +26,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use katib_core::{
-    Backlink, Index, Link, NoteRow, Target, Vault, config::Config, github, paths::page_folder,
+    Backlink, Index, Link, NoteRow, Target, Vault,
+    config::Config,
+    github,
+    paths::{note_name, page_folder},
 };
 use notify::Watcher as _;
 
@@ -693,7 +696,7 @@ impl Katib {
 
     /// Create a note titled after its id's last part, then open it.
     fn create(&mut self, id: &str, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = format!("# {}\n\n", new_note_title(id));
+        let text = format!("# {}\n\n", note_name(id).trim());
         match self.vault.create(id, &text) {
             Ok(entry) => {
                 if let Err(e) = self.index.borrow_mut().update(&entry, &text) {
@@ -804,11 +807,10 @@ impl Katib {
     fn fill_palette(&mut self, query: &str, choices: Option<Vec<String>>, cx: &mut Context<Self>) {
         let query = query.trim();
         let lower = query.to_lowercase();
-        let title = |id: &str| {
-            self.notes
-                .iter()
-                .find(|n| n.id == id)
-                .map_or_else(|| id.to_owned(), |n| n.title.clone())
+        // A note's row: its name, then its id and, where it differs, its title.
+        let detail = |id: &str, title: &str| match title == note_name(id) {
+            true => id.to_owned(),
+            false => format!("{id} - {title}"),
         };
         let mut groups: Vec<(&str, Vec<CommandItem>, Vec<Pick>)> = Vec::new();
         let note = |text: String, detail: Option<String>, icon: IconName, pick: Pick| {
@@ -850,8 +852,8 @@ impl Katib {
                     .into_iter()
                     .map(|n| {
                         note(
-                            n.title,
-                            Some(n.id.clone()),
+                            note_name(&n.id).to_owned(),
+                            Some(detail(&n.id, &n.title)),
                             IconName::File,
                             Pick::Open(n.id),
                         )
@@ -866,7 +868,7 @@ impl Katib {
                 .iter()
                 .map(|id| {
                     note(
-                        title(id),
+                        note_name(id).to_owned(),
                         Some(id.clone()),
                         IconName::File,
                         Pick::Open(id.clone()),
@@ -894,8 +896,8 @@ impl Katib {
                 .into_iter()
                 .map(|n| {
                     note(
-                        n.title.clone(),
-                        Some(n.id.clone()),
+                        note_name(&n.id).to_owned(),
+                        Some(detail(&n.id, &n.title)),
                         IconName::File,
                         Pick::Open(n.id.clone()),
                     )
@@ -905,7 +907,10 @@ impl Katib {
             let found = hits
                 .into_iter()
                 .filter(|h| !listed.contains(&h.id))
-                .map(|h| note(h.title, Some(h.snippet), IconName::Search, Pick::Open(h.id)))
+                .map(|h| {
+                    let name = note_name(&h.id).to_owned();
+                    note(name, Some(h.snippet), IconName::Search, Pick::Open(h.id))
+                })
                 .collect();
             let commands = commands(!self.tabs.is_empty())
                 .into_iter()
@@ -1135,13 +1140,6 @@ fn move_expanded(expanded: &mut HashSet<String>, from: &str, to: &str) {
         .collect();
 }
 
-/// The heading a new note `id` starts with: its file name, or for a folder
-/// page, its folder's name.
-fn new_note_title(id: &str) -> &str {
-    let name = page_folder(id).unwrap_or(id);
-    name.rsplit('/').next().unwrap_or(name).trim()
-}
-
 /// Each folder's page (`dir/README`, any case) by folder path. A folder with
 /// two pages differing in case has none, as `[[dir/]]` is ambiguous there.
 fn folder_pages(notes: &[NoteRow]) -> HashMap<String, String> {
@@ -1203,8 +1201,11 @@ fn build_tree(
             })
             .collect();
         let mut notes = dir.notes;
-        notes.sort_by_cached_key(|n| n.title.to_lowercase());
-        // Stable sorts: notes modified at the same time stay in title order.
+        // A row sits in its folder, so it shows the file name: two pages differing in case
+        // stay apart.
+        let file = |id: &str| id.rsplit('/').next().unwrap_or(id).to_owned();
+        notes.sort_by_cached_key(|n| file(&n.id).to_lowercase());
+        // Stable sorts: notes modified at the same time stay in name order.
         let time = |n: &&NoteRow| order.modified.get(&n.id).copied().unwrap_or(0);
         match order.sort {
             Sort::TitleAz => {}
@@ -1215,7 +1216,7 @@ fn build_tree(
         out.extend(
             notes
                 .into_iter()
-                .map(|n| TreeItem::new(note_key(&n.id), n.title.clone())),
+                .map(|n| TreeItem::new(note_key(&n.id), file(&n.id))),
         );
         out
     }
@@ -1250,7 +1251,7 @@ mod tests {
     // Not a glob: `gpui_kit::*` would bring GPUI's own `test` macro in.
     use super::{
         HashMap, HashSet, NoteRow, TreeItem, build_tree, folder_keys, folder_pages, move_expanded,
-        moved_path, new_note_title, sidebar::Sort,
+        moved_path, sidebar::Sort,
     };
 
     fn no_times() -> HashMap<String, i64> {
@@ -1308,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_puts_folders_first_and_keeps_expansion() {
+    fn tree_puts_folders_first_and_labels_notes_by_file_name() {
         let notes = [
             row("z", "Alpha"),
             row("a/b", "Beta"),
@@ -1326,9 +1327,9 @@ mod tests {
         assert_eq!(
             shape(&items),
             [
-                "dir:a [dir:a/c [note:a/c/d=Deep], note:a/b=Beta]",
-                "note:z=Alpha",
-                "note:a=Same name as the folder",
+                "dir:a [dir:a/c [note:a/c/d=d], note:a/b=b]",
+                "note:a=a",
+                "note:z=z",
             ]
         );
         assert!(items[0].is_expanded());
@@ -1376,18 +1377,11 @@ mod tests {
         assert_eq!(
             shape(&items),
             [
-                "dir:p [note:p/a=A]",
+                "dir:p [note:p/a=a]",
                 "dir:q=q",
-                "dir:r [note:r/README=R1, note:r/readme=R2]",
-                "note:README=Root",
+                "dir:r [note:r/README=README, note:r/readme=readme]",
+                "note:README=README",
             ]
         );
-    }
-
-    #[test]
-    fn a_new_folder_page_is_titled_by_its_folder() {
-        assert_eq!(new_note_title("journal/2026-11-25"), "2026-11-25");
-        assert_eq!(new_note_title("a/projects/README"), "projects");
-        assert_eq!(new_note_title("README"), "README");
     }
 }

@@ -7,9 +7,9 @@ Ways to call C, C++, Rust, Fortran, Go, Java and .NET code from Python.
 
 ## Folders
 
-- [[python-bindings/c-and-cpp]]: ctypes, cffi, the C API, Cython, pybind11, nanobind, SWIG.
-- [[python-bindings/other-languages]]: Rust, Fortran, Go, the JVM and .NET.
-- [[python-bindings/practice]]: building wheels, the GIL, memory and other pitfalls.
+- [[Research/python-bindings/c-and-cpp]]: ctypes, cffi, the C API, Cython, pybind11, nanobind, SWIG.
+- [[Research/python-bindings/other-languages]]: Rust, Fortran, Go, the JVM and .NET.
+- [[Research/python-bindings/practice]]: building wheels, the GIL, memory and other pitfalls.
 - [[out-of-process]]: run the foreign code as a separate program.
 
 ## Four ways across

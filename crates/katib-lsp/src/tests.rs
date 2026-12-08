@@ -122,8 +122,15 @@ fn completion_offers_notes_and_closes_the_link() {
     let reply = request(&mut server, "textDocument/completion", at(&uri, 1, 10));
     let items = reply["result"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0]["label"], "Project Plan");
-    assert_eq!(items[0]["textEdit"]["newText"], "Project Plan]]");
+    // Labelled and written by file name; the title still matches.
+    assert_eq!(items[0]["label"], "Project");
+    assert_eq!(items[0]["textEdit"]["newText"], "Project]]");
+    open(&mut server, &uri, "x\nsee [[plan");
+    let reply = request(&mut server, "textDocument/completion", at(&uri, 1, 10));
+    assert_eq!(
+        reply["result"]["items"][0]["textEdit"]["newText"],
+        "Project]]"
+    );
     assert_eq!(
         items[0]["textEdit"]["range"],
         json!({ "start": { "line": 1, "character": 6 }, "end": { "line": 1, "character": 10 } })

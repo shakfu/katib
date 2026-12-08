@@ -32,11 +32,11 @@ Built in Rust on [gpui-kit](https://gpui-kit.com). Runs on macOS, Linux and Wind
 
 ### Links and search
 
-- `[[Title]]`, `[[path#Heading|label]]`, relative markdown links, bare URLs and email addresses.
+- `[[name]]` (the file name), `[[path#Heading|label]]`, relative markdown links, bare URLs and email addresses.
 
 - **Backlinks** panel under each note.
 
-- **Link completion** after `[[`, by title or path.
+- **Link completion** after `[[`, by file name, title or path. It writes the file name.
 
 - **Broken links** list, with close matches to retarget and "Create" for a missing note.
 

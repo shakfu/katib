@@ -52,7 +52,7 @@ impl CompletionProvider for WikiCompletions {
             .map(|s| {
                 let (range, new_text) = completion_edit(&source, start, offset, &s.reference);
                 CompletionItem {
-                    label: s.title,
+                    label: s.name,
                     detail: Some(s.id),
                     text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                         range: lsp_types::Range {

@@ -9,7 +9,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use katib_core::{Broken, NoteRow, Problem, retarget};
+use katib_core::{Broken, NoteRow, Problem, paths::note_name, retarget};
 
 use super::{Katib, notify_error};
 
@@ -91,7 +91,7 @@ impl Katib {
                 Button::new(SharedString::from(format!("repair-{ix}-{n}")))
                     .small()
                     .primary()
-                    .label(format!("Link to {}", note.title))
+                    .label(format!("Link to {}", note_name(&note.id)))
                     .tooltip(note.id.clone())
                     .on_click(cx.listener(move |this, _, w, cx| this.repair(ix, &to, w, cx)))
             });
@@ -117,7 +117,7 @@ impl Katib {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().text_sm().child(b.title.clone()))
+                        .child(div().text_sm().child(note_name(&b.src).to_owned()))
                         .child(
                             div()
                                 .text_xs()

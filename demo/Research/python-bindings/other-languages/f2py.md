@@ -55,4 +55,4 @@ f2py turns the Fortran signatures into Python ones:
 - Fortran stores arrays column-major. Passing a C-ordered 2-D array makes f2py copy it; create it with `np.asfortranarray` or `order="F"` to avoid that.
 - A *signature file* (`.pyf`) or `!f2py` comment lines in the source adjust the interface without changing the Fortran code.
 - From Python 3.12, `distutils` is gone and f2py builds with Meson instead. That needs `meson` and `ninja` installed.
-- Modern Fortran can also export a C ABI with `bind(c)` from `iso_c_binding`. Any [[python-bindings/c-and-cpp]] tool can then call it.
+- Modern Fortran can also export a C ABI with `bind(c)` from `iso_c_binding`. Any [[Research/python-bindings/c-and-cpp]] tool can then call it.

@@ -257,9 +257,9 @@ impl Server {
             .map(|s| {
                 let (edit, new) = completion_edit(text, start, head, &s.reference);
                 json!({
-                    "label": s.title,
+                    "label": s.name,
                     "detail": s.id,
-                    "filterText": format!("{} {}", s.title, s.id),
+                    "filterText": format!("{} {} {}", s.name, s.title, s.id),
                     "textEdit": {
                         "range": range(text, edit.start, edit.end, self.utf8),
                         "newText": new,

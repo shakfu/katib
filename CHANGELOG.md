@@ -6,6 +6,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Show vault folder.** A sidebar button opens the vault's root folder in Finder, or the file manager off macOS.
+
 - **Code cells.** A vault that names a compute service, `[compute] url = "..."` in `.katib/config.toml`, runs a note's Python and R cells there and shows their outputs in live mode. Neither Quarto, Python nor R is needed on the machine. A cell is a `{python}` or `{r}` fence; `{.python}`, `{{python}}` and plain fences show code and never run. Live mode and export honour Quarto's `include`, `echo`, `output` and `eval` options, from `#|` lines or front matter `execute:`. `echo: false` code shows until the cell has output. A cell's `#|` lines show only under the caret. Every cell that runs is sent on open and on save; the service holds the boundary, and `compute-stub/` (`make stub`) refuses code outside its catalog. Outputs are cached per note in `.katib/cache/compute/`, so a note opens with its last results. The token goes in `compute.key` in the machine's config folder. Design: [docs/dev/computations.md](docs/dev/computations.md).
 
 - **Export with cell results, and slides.** With a compute service, "Export" shows each cell's last results as live mode does; it waits until every shown cell that runs has a result. It renders with the local `quarto` if there is one, else on the service, so a machine without Quarto can export. New formats: "Slides (HTML)" (Reveal.js, one self-contained file) and "PowerPoint".
@@ -20,7 +22,11 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Changed
 
-- **A rename retitles a note titled by its old name.** The sidebar and tabs list notes by title, so a renamed `Ideas.md` with `# Ideas` kept showing "Ideas". A move now sets the title to the new file name when the title was the old one: front matter `title`, else the first level-one heading. A title that differs from the file name is left alone. Over labelling notes by file name: titles chosen by the user stay visible. The move dialog's preview says when the title changes; when a note's title differs from its file name, the dialog says the rename keeps it. LSP renames retitle too.
+- **Notes are labelled by file name.** The tree, tabs, breadcrumb, title bar, command palette, backlinks and overview show a note's file name, or a folder page's folder name, in place of its title. A renamed `Ideas.md` with `# Ideas` kept showing "Ideas", while the rename dialog and links used the file name. Over renaming the file when the heading changes: that would rewrite links across the vault on every heading edit. The palette shows a differing title beside the id, and still matches it. The tree sorts by name.
+
+- **Wiki links by file name.** Link completion, task promotion and agent instructions write `[[file name]]`, not `[[Title]]`; a title link broke when its heading was edited. Resolution tries the file name before the title, so a new link is not taken by another note's title. A file name shared by several notes still gives way to a unique title, so existing `[[Title]]` links keep resolving.
+
+- **A rename retitles a note titled by its old name.** When the title (front matter `title`, else the first level-one heading) equals the old file name, a move sets it to the new one; LSP renames too. Any other title is left alone. The move dialog's preview says so.
 
 - **Code under the caret is highlighted.** In live mode, the fenced code block holding the caret shows its fence lines as source and its body as an editable, highlighted code block. It used to turn into plain lines in the body font. Over colouring those lines: that needs syntect as a direct dependency, and gpui-kit's text marks have no foreground colour. Unchanged code blocks also keep their highlights across edits, so typing re-highlights none of them.
 

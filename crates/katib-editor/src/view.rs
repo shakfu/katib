@@ -336,8 +336,8 @@ impl LiveEditor {
                 .when(selected, |d| {
                     d.bg(theme.accent).text_color(theme.accent_foreground)
                 })
-                .child(div().text_sm().child(item.title.clone()))
-                .when(item.id != item.title, |d| {
+                .child(div().text_sm().child(item.name.clone()))
+                .when(item.id != item.name, |d| {
                     d.child(
                         div()
                             .text_xs()

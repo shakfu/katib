@@ -102,12 +102,15 @@ pub fn promote(
     }
     let page = format!("---\n{}\n---\n# {title}\n\n", fields.join("\n"));
     vault.create(&id, &page)?;
-    // The title is the shorter link when it will name only the new note.
-    let free = matches!(index.resolve_wiki(&title)?, Target::Missing(_));
-    let link = if free && !title.contains(['#', '|', '[', ']']) {
-        format!("[[{title}]]")
-    } else {
-        format!("[[{id}|{}]]", title.replace(['|', ']'], " "))
+    // The file name is the shorter link when it will name only the new note; the label keeps
+    // the item's text where the file name differs.
+    let name = id.rsplit('/').next().unwrap_or(&id);
+    let free = matches!(index.resolve_wiki(name)?, Target::Missing(_));
+    let label = title.replace(['|', ']'], " ");
+    let link = match (free, name == title) {
+        (true, true) => format!("[[{name}]]"),
+        (true, false) => format!("[[{name}|{label}]]"),
+        (false, _) => format!("[[{id}|{label}]]"),
     };
     let end = text[marker..].find('\n').map_or(text.len(), |i| marker + i);
     let mut out = text.clone();
@@ -236,7 +239,7 @@ mod tests {
             "---\ntype: task\nstatus: open\ndue: 2026-12-01\n---\n# ship it\n\n"
         );
         assert_eq!(read(&dir, "a.md"), "# A\n- [[ship it]]\n- [x] Taken\n");
-        // A title another note has: the link names the id, with the title as label.
+        // A name another note has: the new note is numbered, and the label keeps the text.
         let text = read(&dir, "a.md");
         let marker = text.find("[x]").unwrap();
         let id = promote(&vault, &index, "a", marker, "").unwrap();

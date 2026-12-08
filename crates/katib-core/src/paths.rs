@@ -63,6 +63,13 @@ pub fn page_folder(id: &str) -> Option<&str> {
     name.eq_ignore_ascii_case("readme").then_some(dir)
 }
 
+/// Note `id`'s name, which labels it in the window: its file name, or for a folder page,
+/// its folder's name.
+pub fn note_name(id: &str) -> &str {
+    let id = page_folder(id).unwrap_or(id);
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 /// Escape what would end or confuse a link destination written without `<>`.
 pub fn percent_encode(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
@@ -83,6 +90,14 @@ pub fn percent_encode(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_is_named_by_its_file_or_its_pages_folder() {
+        assert_eq!(note_name("journal/2026-11-25"), "2026-11-25");
+        assert_eq!(note_name("a/projects/README"), "projects");
+        assert_eq!(note_name("a/projects/readme"), "projects");
+        assert_eq!(note_name("README"), "README");
+    }
 
     #[test]
     fn folder_pages() {

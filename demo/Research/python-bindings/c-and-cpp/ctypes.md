@@ -7,7 +7,7 @@ tags: [python, ffi, c]
 
 ## Calling mathlib
 
-Build `libmathlib.so` as in [[python-bindings/c-and-cpp]], then:
+Build `libmathlib.so` as in [[Research/python-bindings/c-and-cpp]], then:
 
 ```python
 import ctypes

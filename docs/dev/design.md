@@ -58,7 +58,7 @@ vault/                    a git repository
   projects/katib.md
 ```
 
-A note is any `.md` file outside `.katib/`. Its id is its path without `.md`. Its title is front matter `title`, else its first level-one heading, else its file name, as in gwiki.
+A note is any `.md` file outside `.katib/`. Its id is its path without `.md`. Its title is front matter `title`, else its first level-one heading, else its file name, as in gwiki. Its name is its file name, or for a folder page its folder's name. The window labels notes by name (tree, tabs, breadcrumb, title bar, lists), so a label always matches what a rename changes; titles show in the note, search and export.
 
 Machine-local settings (the window, the theme, the last vault) go in the platform config directory (`dirs::config_dir()/katib/`), never in the vault.
 
@@ -255,13 +255,13 @@ Live mode draws local images; remote images stay alt text, since fetching them w
 
 As in gwiki, by reference to `~/projects/personal/gwiki/docs/dev/wiki-design.md`:
 
-- `[[Title]]`, `[[path#Heading|label]]`, and relative markdown links. Resolution order: path, then folder page, then title, then file name; an ambiguous link lists its candidates.
+- `[[name]]`, `[[path#Heading|label]]`, and relative markdown links. Resolution order: path, then folder page, then file name, then title; a file name shared by several notes gives way to a title naming one. An ambiguous link lists its candidates.
 
 - A folder's `README.md` is its page. `[[dir]]`, `[[dir/]]` and a markdown link to `dir` or `dir/` reach it. A note `dir.md` wins over `dir/README.md` for `[[dir]]`; `[[dir/]]` names only the page. A missing `[[dir/]]` creates `dir/README.md`.
 
 - The index holds notes, headings, links, tags and the FTS5 text. It re-reads a file whose size or modification time differs, and rebuilds when its schema version differs, so it is never synced. The window reads it while a background thread syncs it (SQLite WAL).
 
-- Moving a note rewrites every link to it, in one commit. Wiki links take the new file name when it is unambiguous, else the full path; a link by an explicit title still resolves and is left alone. The moved note's own relative links, images included, are rebased onto its new folder. Reference-style links are rewritten in their definition line. Moving a folder moves every file in it, and rewrites links into it from outside, including images. A link written as a folder stays a folder link when its page moves. The rename dialog previews the notes a move will rewrite, computed by the same code with nothing written. Each rewritten file is written with the same guard as a save. A move, from the window, the agent or `katib mcp`, and a sync cycle hold one lock (`Vault::exclusive`), so a move's writes land in one cycle. Within a process it is a mutex; across processes, a file lock on `.katib/cache/lock`.
+- Moving a note rewrites every link to it, in one commit. Wiki links take the new file name when it is unambiguous, else the full path; a link by an explicit title still resolves and is left alone. A title equal to the old file name is set to the new one. The moved note's own relative links, images included, are rebased onto its new folder. Reference-style links are rewritten in their definition line. Moving a folder moves every file in it, and rewrites links into it from outside, including images. A link written as a folder stays a folder link when its page moves. The rename dialog previews the notes a move will rewrite, computed by the same code with nothing written. Each rewritten file is written with the same guard as a save. A move, from the window, the agent or `katib mcp`, and a sync cycle hold one lock (`Vault::exclusive`), so a move's writes land in one cycle. Within a process it is a mutex; across processes, a file lock on `.katib/cache/lock`.
 
 - Deleting a note moves it to `.katib/trash/` (gitignored), keeping its folder; sync then commits the deletion. Folders emptied by a move or delete are removed.
 
@@ -269,7 +269,7 @@ As in gwiki, by reference to `~/projects/personal/gwiki/docs/dev/wiki-design.md`
 
 Built from gpui-kit 0.11.0 components:
 
-- `TitleBar` on every platform, drawn by the window, holding the `Toolbar` and the note's title. On Linux this uses client-side decorations.
+- `TitleBar` on every platform, drawn by the window, holding the `Toolbar` and the note's name. On Linux this uses client-side decorations.
 
 - `Toolbar`: sidebar, palette, new note, the daily-note `Calendar` in a `Popover`, mode, settings, and a `DropdownMenu` of note commands.
 
@@ -279,7 +279,7 @@ Built from gpui-kit 0.11.0 components:
 
 - The editor (section 4), with a backlinks panel under it.
 
-- Link completion: typing after `[[` offers notes by title or path, title prefixes first; tab or enter writes the reference (the title when it names one note, else the path) and closes the link. Live mode draws its own menu; raw mode uses the editor's `CompletionProvider`.
+- Link completion: typing after `[[` offers notes by file name, title or path, file name prefixes first; tab or enter writes the reference (the name when it names one note, else the path) and closes the link. Live mode draws its own menu; raw mode uses the editor's `CompletionProvider`.
 
 - Back and forward per tab (ctrl-- and ctrl-shift-- on macOS, alt-left and alt-right elsewhere): each tab remembers up to 100 (note, caret) places. A move renames the notes in the history; a deleted note is dropped when reached.
 

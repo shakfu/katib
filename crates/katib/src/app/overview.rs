@@ -14,7 +14,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use katib_core::{NoteRow, Recent, Stats, TagCount};
+use katib_core::{NoteRow, Recent, Stats, TagCount, paths::note_name};
 use katib_sync::LastCommit;
 
 use super::Katib;
@@ -149,7 +149,12 @@ impl Katib {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().truncate().child(n.title.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .child(note_name(&n.id).to_owned()),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -196,7 +201,14 @@ impl Katib {
                             .rounded(theme.radius)
                             .cursor_pointer()
                             .hover(|d| d.bg(theme.muted))
-                            .child(div().flex_1().min_w_0().text_sm().truncate().child(n.title))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(note_name(&n.id).to_owned()),
+                            )
                             .children(extra.map(|e| {
                                 div().text_xs().text_color(theme.muted_foreground).child(e)
                             }))

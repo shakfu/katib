@@ -276,17 +276,13 @@ impl Katib {
         }
     }
 
-    /// A tab's label: the note's title.
+    /// A tab's label: the note's name.
     pub(super) fn tab_title(&self, tab: &Tab, cx: &App) -> String {
         self.tab_title_of(&tab.pane, cx)
     }
 
     pub(super) fn tab_title_of(&self, pane: &Entity<NotePane>, cx: &App) -> String {
-        let id = &pane.read(cx).entry.id;
-        self.notes.iter().find(|n| n.id == *id).map_or_else(
-            || id.rsplit('/').next().unwrap_or(id).to_owned(),
-            |n| n.title.clone(),
-        )
+        katib_core::paths::note_name(&pane.read(cx).entry.id).to_owned()
     }
 }
 
