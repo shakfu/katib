@@ -8,6 +8,8 @@ members = [
     "crates/katib-lsp",
     "crates/katib",
 ]
+# Patched-in copies of q2 crates (q2-core branch); not katib's code.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.2.0"
@@ -28,8 +30,24 @@ gpui-kit = "=0.11.0"
 sha2 = "0.11"
 rusqlite = { version = "0.43", features = ["bundled"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+# q2-core variant: in-process rendering (docs/dev/q2-integration.md). q2's crates are not on
+# crates.io; pinned to a commit, bumped by hand.
+quarto-core = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
+quarto-system-runtime = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
 
 # Dependencies are optimized in dev builds: unoptimized GPUI and parsers miss the frame budget.
 # Workspace crates stay at opt-level 0, so they keep fast rebuilds and full debug info.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Copied from q2's workspace at the pinned commit: a dependency's [patch] does not apply to its
+# consumers, and quarto-core needs this runtimelib fork. Recheck on each q2 bump. The lockfile
+# must also hold jupyter-protocol 2.0.0 from the fork only (cargo update -p
+# jupyter-protocol@<registry version> --precise 2.0.0), or two JupyterMessage types are linked.
+[patch.crates-io]
+runtimelib = { git = "https://github.com/cscheid/runtimed", rev = "fc58eb48139a30cc559ac5973cb6debb00375b88" }
+jupyter-protocol = { git = "https://github.com/cscheid/runtimed", rev = "fc58eb48139a30cc559ac5973cb6debb00375b88" }
+# quarto-system-runtime exact-pins wasm-bindgen-futures =0.4.58 (wasm32 only, for q2's hub
+# client), which conflicts with gpui-kit's wasm-bindgen >=0.2.120. A copy with the pin relaxed.
+[patch."https://github.com/quarto-dev/q2"]
+quarto-system-runtime = { path = "vendor/quarto-system-runtime" }

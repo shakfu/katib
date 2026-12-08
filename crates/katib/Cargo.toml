@@ -21,3 +21,5 @@ anyhow = "1"
 # The compute service client; the versions and features minima-core already builds.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tokio = { version = "1", features = ["rt"] }
+quarto-core.workspace = true
+quarto-system-runtime.workspace = true

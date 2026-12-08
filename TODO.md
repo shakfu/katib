@@ -24,6 +24,12 @@
 
 Rule: do not re-implement Quarto in katib. Quarto renders; q2 (https://github.com/quarto-dev/q2) is the candidate engine for turning markdown into live mode.
 
+Deferred (2026-12-08): no q2 crate integration until the crates katib needs are on crates.io, `pampa` first; it is `publish = false` today. `pampa` and `quarto` on crates.io are unrelated projects. The 2.0 release (expected January 2027, [#1495](https://github.com/quarto-dev/q2/discussions/1495)) is not the trigger. Candidates and blockers: [docs/dev/q2-integration.md](docs/dev/q2-integration.md).
+
+- [ ] Re-check q2 crate publication, for `pampa`, `quarto-pandoc-types`, `tree-sitter-qmd`, `quarto-highlight`, `quarto-lsp-core`:
+  - crates.io: a crate of that name whose `repository` is `quarto-dev/q2` or `posit-dev/<crate>`
+  - GitHub: a `posit-dev/<crate>` repository. Posit extracts a crate there before publishing it (as with `quarto-yaml`), so a new one is the early signal
+
 - [ ] Decide: q2 for slide structure only (narrow), or q2's parser (`pampa`) as live mode's whole markdown engine in place of pulldown-cmark (broad)
 - [ ] q2 spike: build `pampa` from katib as a git dependency on stable Rust (q2 pins nightly); parse a 32 KiB note with source locations (`parse_qmd(input, include_resolved_locations)`); time it against pulldown-cmark's 0.20 ms and the 8 ms frame; check whether `quarto-core`'s `build_reveal_slides` can be used without the rest of `quarto-core`
 - [ ] WebView spike: a gpui-kit `WebView` (`gpui-webview`, `wry`) beside the note, outside gpui-shell, on Linux, macOS and Windows, showing a Reveal.js preview that Quarto renders on save (local or service cascade)
