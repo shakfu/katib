@@ -177,6 +177,27 @@ HTML rendered with no Pandoc on `PATH`.
 
 **Reading.** In-process is 14x a fresh process, above the 10x bar. A fresh process at 111 ms may still serve a preview that waits for typing to pause, and a long-running `q2` process would get the 8 ms warm time without linking. Step 5 decides between them.
 
+### Results: step 5, subprocess side (2026-12-09)
+
+`q2` 2.0.50 binary, installed build; its q2 commit is unrecorded. Same note and escaping as above. `Q-2-11` still refuses the unescaped note.
+
+| | Time per render |
+|-|-|
+| In-process, warm (probe, above) | 8 ms |
+| `q2 preview --static`, resident process | 44 ms (2 edits) |
+| `q2 render`, fresh process | 90 ms (6 runs) |
+
+The resident time runs from change detection to output written, from `-v` log timestamps. It excludes the watcher's 500 ms debounce.
+
+**Reading.**
+
+- In-process is 11x a fresh process and 5.5x a resident one. The 10x bar holds only against a fresh process.
+- All three are under a typing-pause delay of about 300 ms. Linking saves 36-82 ms per render.
+- Not timed: `q2 preview` in its default live mode. Its help says it re-renders incrementally and patches only changed parts of the page. The browser may render from the synced project, possibly in wasm; this is inferred from the help text.
+- `q2 preview --allow-edit` edits the source from a click in the page. It may already map the page back to the source, which is step 7's case for linking. Unchecked.
+
+**Decision.** This branch keeps testing in-process rendering: steps 4, 6 and 7 go on. A separate branch tests a resident `q2 preview --no-browser` behind katib's WebView, timed from keystroke to page patch. The two are compared on that latency, on source mapping, and on install size: a 178 MB `q2` binary against about 140 MB for katib.
+
 ### Risks
 
 - q2's `main` changes daily. A pinned commit keeps the branch building; each bump may need fixes.
