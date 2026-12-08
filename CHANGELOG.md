@@ -20,6 +20,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Changed
 
+- **A rename retitles a note titled by its old name.** The sidebar and tabs list notes by title, so a renamed `Ideas.md` with `# Ideas` kept showing "Ideas". A move now sets the title to the new file name when the title was the old one: front matter `title`, else the first level-one heading. A title that differs from the file name is left alone. Over labelling notes by file name: titles chosen by the user stay visible. The move dialog's preview says when the title changes; when a note's title differs from its file name, the dialog says the rename keeps it. LSP renames retitle too.
+
 - **Code under the caret is highlighted.** In live mode, the fenced code block holding the caret shows its fence lines as source and its body as an editable, highlighted code block. It used to turn into plain lines in the body font. Over colouring those lines: that needs syntect as a direct dependency, and gpui-kit's text marks have no foreground colour. Unchanged code blocks also keep their highlights across edits, so typing re-highlights none of them.
 
 ## 0.2.0

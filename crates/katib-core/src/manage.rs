@@ -71,6 +71,8 @@ pub struct Moved {
     pub notes: Vec<(String, String)>,
     /// Other notes whose links were rewritten, by id.
     pub rewritten: Vec<String>,
+    /// Moved notes whose title was their old file name and now is the new one, by old id.
+    pub retitled: Vec<String>,
 }
 
 impl Moved {
@@ -131,7 +133,9 @@ pub fn move_note(vault: &Vault, index: &Index, from: &str, to: &str) -> Result<M
     let Some((from, to, plan)) = plan_note(vault, index, from, to)? else {
         return Ok(Moved::default());
     };
-    let rewritten = write_edits(vault, &plan, edits(vault, index, &plan)?)?;
+    let edits = edits(vault, index, &plan)?;
+    let retitled = retitled(&plan, &edits);
+    let rewritten = write_edits(vault, &plan, edits)?;
     if let Some(dir) = to.path.parent() {
         fs::create_dir_all(dir).map_err(|e| ManageError::Io(dir.to_owned(), e))?;
     }
@@ -141,6 +145,7 @@ pub fn move_note(vault: &Vault, index: &Index, from: &str, to: &str) -> Result<M
     Ok(Moved {
         notes: vec![(from.id, to.id)],
         rewritten,
+        retitled,
     })
 }
 
@@ -207,7 +212,12 @@ pub fn move_folder(vault: &Vault, index: &Index, from: &str, to: &str) -> Result
     remove_empty_dirs(vault.root(), from_dir.parent());
     let mut notes: Vec<_> = plan.notes.into_iter().collect();
     notes.sort();
-    Ok(Moved { notes, rewritten })
+    // A folder move keeps file names, so it retitles nothing.
+    Ok(Moved {
+        notes,
+        rewritten,
+        retitled: Vec::new(),
+    })
 }
 
 /// What [`move_folder`] would change, refused for the same reasons, writing nothing.
@@ -248,13 +258,94 @@ fn plan_folder(
 }
 
 fn preview(vault: &Vault, index: &Index, plan: Plan) -> Result<Moved> {
-    let rewritten = edits(vault, index, &plan)?
+    let edits = edits(vault, index, &plan)?;
+    let retitled = retitled(&plan, &edits);
+    let rewritten = edits
         .into_keys()
         .filter(|id| !plan.notes.contains_key(id))
         .collect();
     let mut notes: Vec<_> = plan.notes.into_iter().collect();
     notes.sort();
-    Ok(Moved { notes, rewritten })
+    Ok(Moved {
+        notes,
+        rewritten,
+        retitled,
+    })
+}
+
+/// The moving notes in `edits` whose title [`retitle`] changes.
+fn retitled(plan: &Plan, edits: &BTreeMap<String, (String, String)>) -> Vec<String> {
+    edits
+        .iter()
+        .filter(|(id, (text, _))| {
+            plan.notes
+                .get(*id)
+                .is_some_and(|to| retitle(text, file_name(id), file_name(to)).is_some())
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn file_name(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
+/// `text` with its title set to `new` if the title is `old`, the note's old file name, so a
+/// rename shows where katib lists notes by title. A title the user chose is left alone.
+/// The title is front matter `title`, else the first level-one heading, as [`Entry::title`]
+/// reads it.
+fn retitle(text: &str, old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let note = parse(text);
+    if note.front.title.is_some() {
+        // `front::set` would add a second block to front matter it cannot find.
+        if note.front.title.as_deref() != Some(old) || !text.starts_with("---\n") {
+            return None;
+        }
+        let value = crate::front::scalar(new);
+        return Some(crate::front::set(text, "title", Some(&value)));
+    }
+    let nodes = crate::md::parse(text);
+    let heading = first_h1(&nodes)?;
+    if heading.plain_text().trim() != old {
+        return None;
+    }
+    // Only a heading written as plain text: one with escapes or markup is left alone.
+    let raw = &text[heading.range.clone()];
+    let skip = if raw.starts_with('#') {
+        raw.len() - raw.trim_start_matches('#').trim_start().len()
+    } else {
+        0
+    };
+    let at = heading.range.start + skip + raw[skip..].find(old)?;
+    let mut out = text.to_owned();
+    out.replace_range(at..at + old.len(), &escape_inline(new));
+    Some(out)
+}
+
+/// The first level-one heading, in source order, at any depth.
+fn first_h1(nodes: &[crate::md::Node]) -> Option<&crate::md::Node> {
+    nodes.iter().find_map(|n| match n.kind {
+        crate::md::Kind::Heading(1) => Some(n),
+        _ => first_h1(&n.children),
+    })
+}
+
+/// `s` with characters markdown would read as markup escaped, so it reads back as `s`.
+fn escape_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '!' | '~' | '&'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A folder path checked with the rules for note ids.
@@ -295,7 +386,12 @@ fn edits(vault: &Vault, index: &Index, plan: &Plan) -> Result<BTreeMap<String, (
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        let new = rewrite(&text, &src, index, plan)?;
+        let mut new = rewrite(&text, &src, index, plan)?;
+        if let Some(to) = plan.notes.get(&src)
+            && let Some(retitled) = retitle(&new, file_name(&src), file_name(to))
+        {
+            new = retitled;
+        }
         if new != text {
             edits.insert(src, (text, new));
         }
@@ -1008,6 +1104,61 @@ mod tests {
             preview_move_note(&vault, &index, "top", "top").unwrap(),
             Moved::default()
         );
+    }
+
+    #[test]
+    fn a_rename_retitles_a_note_titled_by_its_old_name() {
+        let files = [
+            ("Ideas.md", "# Ideas\n\nSee [x](x.md).\n"),
+            ("x.md", "[[Ideas]]\n"),
+        ];
+        let (dir, vault, index) = setup("mv-retitle", &files);
+        let preview = preview_move_note(&vault, &index, "Ideas", "box/Eurorack").unwrap();
+        assert_eq!(preview.retitled, ["Ideas"]);
+        let moved = move_note(&vault, &index, "Ideas", "box/Eurorack").unwrap();
+        assert_eq!(moved, preview);
+        assert_eq!(
+            read(&dir, "box/Eurorack.md"),
+            "# Eurorack\n\nSee [x](../x.md).\n"
+        );
+        assert_eq!(read(&dir, "x.md"), "[[Eurorack]]\n");
+    }
+
+    #[test]
+    fn retitle_changes_only_a_title_that_was_the_old_name() {
+        let t = |text: &str, new: &str| retitle(text, "old", new);
+        assert_eq!(
+            t("# old\nbody old\n", "New").as_deref(),
+            Some("# New\nbody old\n")
+        );
+        assert_eq!(t("old\n===\n", "New").as_deref(), Some("New\n===\n"));
+        assert_eq!(
+            t("intro\n\n# old #\n", "N").as_deref(),
+            Some("intro\n\n# N #\n")
+        );
+        // Front matter wins over the heading, as `Entry::title` reads it.
+        assert_eq!(
+            t("---\ntitle: old\ntags: [a]\n---\n# old\n", "a: b").as_deref(),
+            Some("---\ntitle: \"a: b\"\ntags: [a]\n---\n# old\n")
+        );
+        assert_eq!(t("---\ntitle: Mine\n---\n# old\n", "New"), None);
+        // A title the user chose, or no title, is left alone.
+        assert_eq!(t("# Old plan\n", "New"), None);
+        assert_eq!(t("## old\n", "New"), None);
+        assert_eq!(t("", "New"), None);
+        assert_eq!(t("# old\n", "old"), None);
+        // A new name with markup characters reads back as itself.
+        let out = t("# old\n", "a*b*_c").unwrap();
+        assert_eq!(out, "# a\\*b\\*\\_c\n");
+        assert_eq!(parse(&out).heading_title.as_deref(), Some("a*b*_c"));
+    }
+
+    #[test]
+    fn a_folder_move_retitles_nothing() {
+        let (dir, vault, index) = setup("mv-retitle-dir", &[("p/p.md", "# p\n")]);
+        let moved = move_folder(&vault, &index, "p", "q").unwrap();
+        assert!(moved.retitled.is_empty());
+        assert_eq!(read(&dir, "q/p.md"), "# p\n");
     }
 
     #[test]

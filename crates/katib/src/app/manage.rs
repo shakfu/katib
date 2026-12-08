@@ -38,7 +38,7 @@ fn preview_text(result: Result<Moved, ManageError>) -> (String, bool) {
         Ok(moved) => moved,
         Err(e) => return (e.to_string(), true),
     };
-    if moved.notes.is_empty() && moved.rewritten.is_empty() {
+    if moved.notes.is_empty() && moved.rewritten.is_empty() && moved.retitled.is_empty() {
         return (String::new(), false);
     }
     let notes = |n: usize| {
@@ -53,6 +53,9 @@ fn preview_text(result: Result<Moved, ManageError>) -> (String, bool) {
     } else {
         String::new()
     };
+    if !moved.retitled.is_empty() {
+        text.push_str("Sets its title to the new name. ");
+    }
     match moved.rewritten.as_slice() {
         [] => text.push_str("No links to update."),
         ids => {
@@ -64,6 +67,15 @@ fn preview_text(result: Result<Moved, ManageError>) -> (String, bool) {
         }
     }
     (text, false)
+}
+
+/// For a note titled other than its file name, a line saying a rename keeps the title,
+/// since the tree lists it by title and the dialog names its file.
+fn title_hint(id: &str, title: &str) -> Option<String> {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    (title != name).then(|| {
+        format!("Listed as \"{title}\", the note's title. A rename keeps it; edit it in the note.")
+    })
 }
 
 /// What a sidebar menu item does.
@@ -181,6 +193,14 @@ impl Katib {
             }
             _ => "A path in the vault, without .md. Folders are created as needed.",
         };
+        let title_hint = match &naming {
+            Naming::Move(id) => self
+                .notes
+                .iter()
+                .find(|n| n.id == *id)
+                .and_then(|n| title_hint(id, &n.title)),
+            _ => None,
+        };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let subscription = cx.subscribe_in(
             &input,
@@ -202,6 +222,7 @@ impl Katib {
         let focused = Rc::new(std::cell::Cell::new(false));
         window.open_dialog(cx, move |dialog, _, _| {
             let (input, this, focused) = (input.clone(), this.clone(), focused.clone());
+            let title_hint = title_hint.clone();
             let submit = this.clone();
             dialog
                 .title(title)
@@ -228,6 +249,14 @@ impl Katib {
                                     .text_color(theme.muted_foreground)
                                     .child(hint),
                             )
+                            .when_some(title_hint.clone(), |col, line| {
+                                col.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(line),
+                                )
+                            })
                             .when(!preview.is_empty(), |col| {
                                 col.child(
                                     div()
@@ -643,12 +672,13 @@ fn new_folder_page(vault: &katib_core::Vault, path: &str) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Moved, new_folder_page, preview_text};
+    use super::{Moved, new_folder_page, preview_text, title_hint};
 
     fn moved(notes: usize, rewritten: &[&str]) -> Moved {
         Moved {
             notes: (0..notes).map(|i| (i.to_string(), i.to_string())).collect(),
             rewritten: rewritten.iter().map(|s| s.to_string()).collect(),
+            retitled: Vec::new(),
         }
     }
 
@@ -665,12 +695,29 @@ mod tests {
     }
 
     #[test]
+    fn the_title_hint_shows_only_for_a_title_other_than_the_file_name() {
+        assert_eq!(title_hint("box/Ideas", "Ideas"), None);
+        assert_eq!(
+            title_hint("box/Eurorack", "Ideas").as_deref(),
+            Some("Listed as \"Ideas\", the note's title. A rename keeps it; edit it in the note.")
+        );
+    }
+
+    #[test]
     fn previews_name_the_first_notes_and_count_the_rest() {
         let text = |n, r| preview_text(Ok(moved(n, r))).0;
         assert_eq!(text(0, &[]), "");
         // A folder of attachments moves no note but can rewrite links to it.
         assert_eq!(text(0, &["a"]), "Updates links in 1 note: a.");
         assert_eq!(text(1, &[]), "No links to update.");
+        let retitled = Moved {
+            retitled: vec!["0".into()],
+            ..moved(1, &[])
+        };
+        assert_eq!(
+            preview_text(Ok(retitled)).0,
+            "Sets its title to the new name. No links to update."
+        );
         assert_eq!(text(1, &["a"]), "Updates links in 1 note: a.");
         assert_eq!(
             text(3, &["a", "b", "c", "d", "e", "f", "g"]),

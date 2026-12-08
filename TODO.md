@@ -6,7 +6,7 @@
 
 - [x] `check_url` (`katib-core/src/compute.rs:224`) reads the host without removing `user:pass@`; `http://localhost:80@evil.com` passes as local and the token goes out over plain HTTP. Parse with `url::Url` and check `host_str()`
 - [x] The synced vault config chooses where `compute.key` is sent (`katib/src/compute.rs:54`), and opening a note sends it with no prompt. Key the token by service host, or confirm the first send to a new one
-- [ ] `stub.py:609` accepts a negative `Content-Length`, and `rfile.read(-1)` then reads with no limit; a non-numeric value raises outside the `try`. Reject missing, negative or non-integer values with 400/411
+- [x] `stub.py:609` accepts a negative `Content-Length`, and `rfile.read(-1)` then reads with no limit; a non-numeric value raises outside the `try`. Reject missing, negative or non-integer values with 400/411
 
 ## High
 

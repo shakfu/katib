@@ -1,7 +1,7 @@
-# Ideas
+# My Eurorack Idea
 
 ## Create Generic Eurorack based on rasperry pi compute 4
-- Should look along the lines of the 1010music  bitbox mk2  ![1010music_bitboxv2_01-square-600x600.jpg](attachments/45/457076a4154a8c5fe125e2c31fab0c7a77de097fb7798c70d9b0a753b5fb0323-1010music_bitboxv2_01-square-600x600.jpg)bitbox mk2
+- Should look along the lines of the 1010music  bitbox mk2  ![1010music_bitboxv2_01-square-600x600.jpg](../attachments/45/457076a4154a8c5fe125e2c31fab0c7a77de097fb7798c70d9b0a753b5fb0323-1010music_bitboxv2_01-square-600x600.jpg)bitbox mk2
 
 ### Concept
 A **generic, software-defined Eurorack module**: one hardware platform (CM4 + touchscreen + audio/CV I/O) that can become a sampler, multi-FX, sequencer, looper, granular engine, etc. depending on the app it loads. Like the bitbox, it's touch-first, with a few knobs and jacks for hands-on control and patching.
