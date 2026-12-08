@@ -89,6 +89,8 @@ Not blocked. It is outside the deferral's scope only if front matter needs neste
 
 ## Variant: `q2-core` branch
 
+Code: branch `q2-core`, from commit `08991cb`. `main` holds this plan only.
+
 A katib build that renders in-process with `quarto-core`, on a branch off `main`. It tests whether in-process rendering is worth its costs before any of it reaches `main`.
 
 A branch can use a git dependency, which `publish = false` does not block. The deferral above applies to `main` only.
@@ -146,7 +148,7 @@ q2 pinned at `febe348`; stable Rust 1.100.1; Apple M-series, 8 cores; sccache of
 
 1. q2's `[patch.crates-io]` does not reach a consumer. katib copies the `runtimelib` and `jupyter-protocol` patches (a fork at `cscheid/runtimed`). Without them `quarto-core` fails to compile.
 2. The lockfile must hold `jupyter-protocol` 2.0.0 from the fork only. Cargo otherwise also picks crates.io's 2.0.4, and two `JupyterMessage` types fail to unify.
-3. `quarto-system-runtime` pins `wasm-bindgen-futures = "=0.4.58"` for q2's wasm hub client. That forces `wasm-bindgen` 0.2.108; gpui-kit 0.11 needs 0.2.120 or later, and cargo resolves wasm-only dependencies on every target. katib patches in `vendor/quarto-system-runtime` with the pin relaxed (`vendor/README.md`).
+3. `quarto-system-runtime` pins `wasm-bindgen-futures = "=0.4.58"` for q2's wasm hub client. That forces `wasm-bindgen` 0.2.108; gpui-kit 0.11 needs 0.2.120 or later, and cargo resolves wasm-only dependencies on every target. katib patches in `vendor/quarto-system-runtime` with the pin relaxed (`vendor/README.md`, both on the `q2-core` branch).
 
 No version in `main`'s lockfile changes; the branch adds 390 packages (853 to 1243).
 
