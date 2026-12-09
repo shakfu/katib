@@ -4,10 +4,17 @@
 //! With a compute service, "Export" shows cells' cached results, and
 //! renders with the local `quarto` if there is one, else on the service
 //! (docs/dev/computations.md section 8). "Run and export" stays local.
+//!
+//! A plain HTML or Reveal.js export renders in this process with q2 first, and
+//! falls back to the above if q2 refuses the note (docs/dev/q2-integration.md).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui_kit::component::{
@@ -19,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use katib_core::{
-    Index, compute,
+    Index, Vault, VaultError, compute,
     export::{self, ExportError, Format},
     github,
 };
@@ -33,6 +40,25 @@ pub(super) struct Exporting {
     cancel: Arc<AtomicBool>,
 }
 
+/// Names the export folder; `make run` sets it to the repository's `build/out/`.
+const OUT_VAR: &str = "KATIB_OUT";
+
+/// Where exports go: `var` (the value of `KATIB_OUT`) if set, relative to the working
+/// folder, else the vault's `.katib/out/`.
+fn out_dir(vault: &Vault, var: Option<OsString>) -> Result<PathBuf, VaultError> {
+    match var.filter(|v| !v.is_empty()) {
+        Some(dir) => std::path::absolute(&dir).map_err(|e| VaultError::Io(dir.into(), e)),
+        None => Ok(vault.katib_dir()?.join("out")),
+    }
+}
+
+/// What rendered an export.
+enum By {
+    Q2,
+    Quarto,
+    Service,
+}
+
 impl Katib {
     /// Ask for a format, then export the open note; `run` executes its code.
     pub(super) fn prompt_export(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -40,21 +66,32 @@ impl Katib {
             return;
         }
         let this = cx.weak_entity();
+        let shown = match out_dir(&self.vault, std::env::var_os(OUT_VAR)) {
+            Ok(out) => out
+                .strip_prefix(self.vault.root())
+                .unwrap_or(&out)
+                .display()
+                .to_string(),
+            Err(e) => return notify_error(window, cx, e.to_string()),
+        };
         let (title, hint) = if run {
             (
                 "Run and export note",
-                "Runs the note's code cells as you, in its folder, with your files and network.",
+                "Runs the note's code cells as you, in its folder, with your files and network."
+                    .to_owned(),
             )
         } else if Service::for_vault(self.config.compute.clone()).is_some() {
             (
                 "Export note",
-                "Code cells show their last results; nothing runs. The file goes to \
-                 .katib/out/ and opens.",
+                format!(
+                    "Code cells show their last results; nothing runs. The file goes to \
+                     {shown} and opens."
+                ),
             )
         } else {
             (
                 "Export note",
-                "Code cells are shown, not run. The file goes to .katib/out/ and opens.",
+                format!("Code cells are shown, not run. The file goes to {shown} and opens."),
             )
         };
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -74,7 +111,7 @@ impl Katib {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(hint),
+                            .child(hint.clone()),
                     )
                     .child(h_flex().gap_2().flex_wrap().children(buttons)),
             )
@@ -93,7 +130,11 @@ impl Katib {
         if let Err(e) = self.index.borrow_mut().sync(&self.vault) {
             return notify_error(window, cx, e.to_string());
         }
-        let mut staged = match export::stage(&self.vault, &self.index.borrow(), &id) {
+        let out = match out_dir(&self.vault, std::env::var_os(OUT_VAR)) {
+            Ok(out) => out,
+            Err(e) => return notify_error(window, cx, e.to_string()),
+        };
+        let mut staged = match export::stage_into(&self.vault, &self.index.borrow(), &id, &out) {
             Ok(staged) => staged,
             Err(e) => return notify_error(window, cx, e.to_string()),
         };
@@ -114,9 +155,18 @@ impl Katib {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    // q2 in this process first; Quarto renders what it refuses.
+                    let mut q2_error = None;
+                    if !run && export::in_process(&staged, format) {
+                        match export::render_in_process(&staged, format, &cancel) {
+                            Ok(path) => return Ok((path, By::Q2)),
+                            Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+                            Err(e) => q2_error = Some(e),
+                        }
+                    }
                     // Plain renders run no code, so the service's Quarto stands in for a
                     // missing local one. A run stays local: the service may refuse the code.
-                    match service {
+                    let result = match service {
                         Some(service) if !run && export::find_quarto().is_none() => {
                             let bundle = export::bundle(&staged, format)?;
                             let (url, token) = service.endpoint().map_err(ExportError::Compute)?;
@@ -125,9 +175,13 @@ impl Katib {
                             if cancel.load(Ordering::Relaxed) {
                                 return Err(ExportError::Cancelled);
                             }
-                            export::save(&staged, format, &bytes).map(|p| (p, true))
+                            export::save(&staged, format, &bytes).map(|p| (p, By::Service))
                         }
-                        _ => export::render(&staged, format, run, &cancel).map(|p| (p, false)),
+                        _ => export::render(&staged, format, run, &cancel).map(|p| (p, By::Quarto)),
+                    };
+                    match (result, q2_error) {
+                        (Err(ExportError::NoQuarto), Some(e)) => Err(e),
+                        (result, _) => result,
                     }
                 })
                 .await;
@@ -135,13 +189,15 @@ impl Katib {
                 this.exporting = None;
                 cx.notify();
                 match result {
-                    Ok((path, remote)) => {
+                    Ok((path, by)) => {
                         cx.open_with_system(&path);
-                        let shown = path.strip_prefix(this.vault.root()).unwrap_or(&path);
-                        let by = if remote {
-                            ", rendered by the compute service"
-                        } else {
-                            ""
+                        let root = this.vault.root().canonicalize();
+                        let root = root.as_deref().unwrap_or(this.vault.root());
+                        let shown = path.strip_prefix(root).unwrap_or(&path);
+                        let by = match by {
+                            By::Q2 => ", rendered in-process by q2",
+                            By::Quarto => "",
+                            By::Service => ", rendered by the compute service",
                         };
                         window.push_notification(
                             Notification::info(format!("Exported to {}{by}", shown.display())),
@@ -238,5 +294,24 @@ impl Katib {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OsString, PathBuf, Vault, out_dir};
+
+    #[test]
+    fn katib_out_names_the_export_folder_else_the_vault_keeps_it() {
+        let root = std::env::temp_dir().join(format!("katib-test-out-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vault = Vault::open(&root).unwrap();
+        let out = |var: Option<&str>| out_dir(&vault, var.map(OsString::from)).unwrap();
+        assert_eq!(out(None), root.join(".katib/out"));
+        assert_eq!(out(Some("")), root.join(".katib/out"));
+        assert_eq!(out(Some("/x/build/out")), PathBuf::from("/x/build/out"));
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(out(Some("build/out")), cwd.join("build/out"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

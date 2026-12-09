@@ -198,6 +198,16 @@ The resident time runs from change detection to output written, from `-v` log ti
 
 **Decision.** This branch keeps testing in-process rendering: steps 4, 6 and 7 go on. A separate branch tests a resident `q2 preview --no-browser` behind katib's WebView, timed from keystroke to page patch. The two are compared on that latency, on source mapping, and on install size: a 178 MB `q2` binary against about 140 MB for katib.
 
+### Results: step 4, export (2026-12-09)
+
+A plain HTML or Reveal.js export renders in-process (`export::render_in_process`). On an error it falls back to the `quarto` and compute-service cascade. "Run and export" and other formats never render in-process.
+
+- **Output is a folder.** q2 has no `embed-resources`, so the export holds the HTML, its `_files/` scripts, and copies of linked files. It goes to `<id>_html/` or `<id>_revealjs/` in the export folder, and each export replaces the folder. Quarto's export is one file.
+- **Vault defaults.** `.katib/quarto.yml` is merged into the staged `_quarto.yml` as project metadata. The note's front matter still wins, as with `--metadata-file`. A `project:` key in the defaults sends the export to Quarto.
+- **Lua filters.** A `filters:` line in the front matter or defaults sends the export to Quarto. A crash in a filter would otherwise end the editor.
+- **Cancel.** It takes effect once the render ends. `quarto-core`'s cancellation stops only child processes, and an HTML render starts none.
+- **`Q-2-11` notes.** These fall back to Quarto, or fail with q2's error if Quarto is not installed.
+
 ### Risks
 
 - q2's `main` changes daily. A pinned commit keeps the branch building; each bump may need fixes.

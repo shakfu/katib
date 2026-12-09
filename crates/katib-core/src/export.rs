@@ -16,6 +16,9 @@
 //! print as code, and neither R nor Python is needed. A run
 //! executes the cells in the note's own vault folder, so relative data paths
 //! work; synced notes can carry anyone's code, so running is always asked for.
+//!
+//! `render_in_process` renders plain HTML and Reveal.js with q2's `quarto-core`
+//! instead of a `quarto` process (docs/dev/q2-integration.md, `q2-core` variant).
 
 use std::{
     fmt, fs, io,
@@ -119,6 +122,8 @@ pub enum ExportError {
     NoQuarto,
     /// Quarto exited with an error; the text is the end of its log.
     Failed(String),
+    /// q2 refused to render in this process; the text is its error.
+    Q2(String),
     TimedOut(Duration),
     Cancelled,
     /// An unknown `${name}` in the front matter.
@@ -137,6 +142,7 @@ impl fmt::Display for ExportError {
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
             Self::NoQuarto => write!(f, "quarto was not found; see https://quarto.org"),
             Self::Failed(log) => write!(f, "quarto failed: {log}"),
+            Self::Q2(e) => write!(f, "q2 failed: {e}"),
             Self::TimedOut(d) => write!(f, "quarto took longer than {} s", d.as_secs()),
             Self::Cancelled => write!(f, "cancelled"),
             Self::Variable(e) => write!(f, "{e}"),
@@ -172,7 +178,7 @@ pub struct Staged {
     defaults: Option<String>,
     /// The note's folder in the vault, where a run executes.
     folder: PathBuf,
-    /// Where the output goes: `.katib/out/<id>` without an extension.
+    /// Where the output goes: `<out>/<id>` without an extension.
     out: PathBuf,
 }
 
@@ -182,8 +188,19 @@ impl Drop for Staged {
     }
 }
 
-/// Copy note `id` and the files it links to into a new staging folder.
+/// `stage_into` the vault's `.katib/out/`.
 pub fn stage(vault: &Vault, index: &Index, id: &str) -> Result<Staged, ExportError> {
+    stage_into(vault, index, id, &vault.katib_dir()?.join("out"))
+}
+
+/// Copy note `id` and the files it links to into a new staging folder. The
+/// output will go to `out/<id>.<ext>`.
+pub fn stage_into(
+    vault: &Vault,
+    index: &Index,
+    id: &str,
+    out: &Path,
+) -> Result<Staged, ExportError> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let entry = vault.entry(id)?;
     let io = |p: &Path| {
@@ -225,7 +242,7 @@ pub fn stage(vault: &Vault, index: &Index, id: &str) -> Result<Staged, ExportErr
         text,
         defaults,
         folder: entry.path.parent().unwrap_or(vault.root()).to_owned(),
-        out: katib.join("out").join(id),
+        out: out.join(id),
         dir,
     };
     let mkdir = |to: &Path| {
@@ -367,7 +384,7 @@ fn expand(block: &str, root: &str, home: Option<&str>) -> Result<String, String>
 }
 
 /// Render `staged` to `format`, running its code if `execute`, and move the
-/// output to `.katib/out/<id>.<ext>`. Setting `cancel` stops Quarto.
+/// output to `<out>/<id>.<ext>`. Setting `cancel` stops Quarto.
 pub fn render(
     staged: &Staged,
     format: Format,
@@ -447,11 +464,90 @@ pub fn bundle(staged: &Staged, format: Format) -> Result<String, ExportError> {
     .to_string())
 }
 
-/// Write a file a compute service rendered to `.katib/out/<id>.<ext>`.
+/// Write a file a compute service rendered to `<out>/<id>.<ext>`.
 pub fn save(staged: &Staged, format: Format, bytes: &[u8]) -> Result<PathBuf, ExportError> {
     let to = staged.out.with_added_extension(format.ext());
     crate::attach::write_bytes(&to, bytes).map_err(|e| ExportError::Io(to.clone(), e))?;
     Ok(to)
+}
+
+/// Whether `render_in_process` takes a plain export of `staged` to `format`: HTML or
+/// Reveal.js, with no Lua filters (a crash in one would end the editor) and no
+/// `project:` key in the vault's defaults, which are merged into the staged project.
+pub fn in_process(staged: &Staged, format: Format) -> bool {
+    let front = match md::parse(&staged.text).first() {
+        Some(md::Node {
+            kind: md::Kind::FrontMatter,
+            range,
+            ..
+        }) => &staged.text[range.clone()],
+        _ => "",
+    };
+    let defaults = staged.defaults.as_deref().unwrap_or("");
+    let filters = |yaml: &str| yaml.lines().any(|l| l.trim_start().starts_with("filters:"));
+    format.embeds()
+        && !filters(front)
+        && !filters(defaults)
+        && !defaults.lines().any(|l| l.starts_with("project:"))
+}
+
+/// Render a plain export of `staged` with q2's `quarto-core`, in this process, into
+/// `<out>/<id>_<format>/`. Returns the HTML file. q2 cannot embed resources, so
+/// scripts and linked files sit beside it. `cancel` is read only once the render ends.
+pub fn render_in_process(
+    staged: &Staged,
+    format: Format,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, ExportError> {
+    use quarto_core::{project::ProjectContext, render_to_file};
+    use quarto_system_runtime::{NativeRuntime, SystemRuntime};
+
+    staged.write_inputs(false)?;
+    let project = staged.dir.join("_quarto.yml");
+    let io = |p: &Path| {
+        let p = p.to_owned();
+        move |e| ExportError::Io(p, e)
+    };
+    if let Some(yaml) = &staged.defaults {
+        // Project metadata, as `--metadata-file` is: the note's front matter wins.
+        let text = format!("project:\n  type: default\n{}", without_engines(yaml));
+        fs::write(&project, text).map_err(io(&project))?;
+    }
+    // Absolute: q2 reads a relative output folder from the staged project, which is
+    // removed on drop. A vault opened as `demo` gives a relative one.
+    let out = PathBuf::from(format!("{}_{}", staged.out.display(), format.to()));
+    let out = std::path::absolute(&out).map_err(|e| ExportError::Io(out.clone(), e))?;
+    match fs::remove_dir_all(&out) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(ExportError::Io(out, e)),
+        _ => {}
+    }
+    fs::create_dir_all(&out).map_err(io(&out))?;
+    let failed = |e: quarto_core::QuartoError| ExportError::Q2(e.to_string());
+    let runtime: std::sync::Arc<dyn SystemRuntime> = std::sync::Arc::new(NativeRuntime::new());
+    // Discovered with the output folder, so linked files are copied there.
+    let context =
+        ProjectContext::discover_with_output_dir(&staged.input, runtime.as_ref(), None, Some(&out))
+            .map_err(failed)?;
+    let options = render_to_file::RenderToFileOptions {
+        quiet: true,
+        execution_policy: quarto_core::engine::ExecutionPolicy::None,
+        ..Default::default()
+    };
+    let result = render_to_file::render_document_to_file(
+        &staged.input,
+        format.to(),
+        &options,
+        Some(&context),
+        runtime,
+        None,
+        None,
+        Some(format.to()),
+    )
+    .map_err(failed)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
+    Ok(result.output_path)
 }
 
 impl Staged {
@@ -1083,5 +1179,115 @@ mod tests {
             assert_eq!(out, vault.root().join(format!(".katib/out/{id}.md")));
             assert!(fs::read_to_string(&out).unwrap().contains(text), "{id}");
         }
+    }
+
+    #[test]
+    fn only_plain_html_and_slides_without_filters_render_in_process() {
+        let (_d, vault, index) = setup(
+            "export-in-process-which",
+            &[
+                ("a.md", "# A\n"),
+                ("f.md", "---\nformat:\n  html:\n    filters: [x.lua]\n---\n"),
+            ],
+        );
+        let a = stage(&vault, &index, "a").unwrap();
+        assert!(in_process(&a, Format::Html) && in_process(&a, Format::Revealjs));
+        assert!(!in_process(&a, Format::Pdf) && !in_process(&a, Format::Docx));
+        assert!(!in_process(
+            &stage(&vault, &index, "f").unwrap(),
+            Format::Html
+        ));
+        for defaults in ["filters: [x.lua]\n", "project:\n  type: website\n"] {
+            fs::write(vault.root().join(".katib/quarto.yml"), defaults).unwrap();
+            assert!(
+                !in_process(&stage(&vault, &index, "a").unwrap(), Format::Html),
+                "{defaults}"
+            );
+        }
+    }
+
+    #[test]
+    fn q2_renders_a_note_in_process_with_its_files_and_the_vault_defaults() {
+        let (_d, vault, index) = setup(
+            "export-in-process",
+            &[
+                (
+                    "n/note.md",
+                    "---\ntitle: Mine\n---\n\nSee [[other]].\n\n![dot](../img/a.svg)\n\n\
+                     ```{python}\nprint(6 * 7)\n```\n",
+                ),
+                ("other.md", "# Other\n"),
+                (
+                    ".katib/quarto.yml",
+                    "title: Theirs\nsubtitle: From the vault\n",
+                ),
+                (
+                    "img/a.svg",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>",
+                ),
+            ],
+        );
+        let no = AtomicBool::new(false);
+        let staged = stage(&vault, &index, "n/note").unwrap();
+        let out = render_in_process(&staged, Format::Html, &no).unwrap();
+        let dir = vault.root().join(".katib/out/n/note_html");
+        assert!(
+            out.canonicalize()
+                .unwrap()
+                .starts_with(dir.canonicalize().unwrap())
+        );
+        let html = fs::read_to_string(&out).unwrap();
+        for part in ["Mine", "From the vault", "See other.", "print(6 * 7)"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains("Theirs") && !html.contains(">42<"), "{html}");
+        assert!(dir.join("img/a.svg").is_file());
+
+        // A second export replaces the first; slides go to their own folder.
+        fs::write(dir.join("stale.txt"), "").unwrap();
+        render_in_process(&staged, Format::Html, &no).unwrap();
+        assert!(!dir.join("stale.txt").exists());
+        let deck = render_in_process(&staged, Format::Revealjs, &no).unwrap();
+        assert!(fs::read_to_string(&deck).unwrap().contains("reveal"));
+        let slides = vault.root().join(".katib/out/n/note_revealjs");
+        assert!(
+            deck.canonicalize()
+                .unwrap()
+                .starts_with(slides.canonicalize().unwrap())
+        );
+
+        let yes = AtomicBool::new(true);
+        assert!(matches!(
+            render_in_process(&staged, Format::Html, &yes),
+            Err(ExportError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn q2_writes_to_the_vault_when_the_vault_path_is_relative() {
+        // Relative to the working folder and without `..`, as `katib demo` gives;
+        // `target/` is ignored by git.
+        let rel = PathBuf::from(format!("target/katib-test-relative-{}", std::process::id()));
+        let dir = TempDir(rel.clone());
+        dir.write("n.md", "# N\n");
+        let vault = Vault::open(&rel).unwrap();
+        let mut index = Index::open(&vault).unwrap();
+        index.sync(&vault).unwrap();
+        let staged = stage(&vault, &index, "n").unwrap();
+        let out = render_in_process(&staged, Format::Html, &AtomicBool::new(false)).unwrap();
+        drop(staged);
+        assert!(out.is_file(), "{}", out.display());
+        assert!(rel.join(".katib/out/n_html").is_dir());
+    }
+
+    #[test]
+    fn q2_in_process_refuses_what_its_parser_rejects() {
+        let (_d, vault, index) = setup("export-in-process-error", &[("n.md", "A 5\" panel.\n")]);
+        let staged = stage(&vault, &index, "n").unwrap();
+        let no = AtomicBool::new(false);
+        assert!(matches!(
+            render_in_process(&staged, Format::Html, &no),
+            Err(ExportError::Q2(_))
+        ));
     }
 }

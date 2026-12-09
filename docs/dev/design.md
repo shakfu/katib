@@ -301,7 +301,7 @@ Built from gpui-kit 0.11.0 components:
 
 - `Settings` in a `Dialog`: sync on or off, the attachment backend, the journal folder. They are written to `.katib/config.toml`, so they are committed with the vault; changing sync or the backend restarts sync.
 
-- Export: "Export note..." renders the open note with Quarto to HTML, PDF (Typst), Word, EPUB or GitHub markdown, in `.katib/out/` (gitignored), and opens the file. "Run and export note..." also runs its code cells. Running is a separate command because synced notes can carry other people's code. `.katib/quarto.yml` holds vault-wide defaults, which a note's front matter overrides. Staging and the engine rules are in `katib_core::export`'s module docs.
+- Export: "Export note..." renders the open note with Quarto to HTML, PDF (Typst), Word, EPUB or GitHub markdown, in `.katib/out/` (gitignored), or in `$KATIB_OUT` if set (`make run` sets the repository's `build/out/`), and opens the file. "Run and export note..." also runs its code cells. Running is a separate command because synced notes can carry other people's code. `.katib/quarto.yml` holds vault-wide defaults, which a note's front matter overrides. Staging and the engine rules are in `katib_core::export`'s module docs.
 
 - `AlertDialog` to confirm deletes; `Dialog` for names and conflicts.
 
