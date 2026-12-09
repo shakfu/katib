@@ -873,6 +873,37 @@ pub fn find_quarto() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Make the page at `html` reload itself once a later call gives a new `version`. The page
+/// loads `<name>.reload.js` beside it each second, since a browser lets a `file://` page
+/// load a script but not fetch a file; that script reloads it when the versions differ.
+pub fn reload_on_change(html: &Path, version: u64) -> Result<(), ExportError> {
+    let io = |p: &Path| {
+        let p = p.to_owned();
+        move |e| ExportError::Io(p, e)
+    };
+    let name = html.file_name().unwrap_or_default().to_string_lossy();
+    let script = html.with_file_name(format!("{name}.reload.js"));
+    let page = fs::read_to_string(html).map_err(io(html))?;
+    let watch = format!(
+        "<script>(function () {{\n\
+         window.katibReload = function (v) {{ if (v !== {version}) location.reload(); }};\n\
+         setInterval(function () {{\n\
+           var s = document.createElement(\"script\");\n\
+           s.src = {src:?} + \"?\" + Date.now();\n\
+           s.onload = s.onerror = function () {{ s.remove(); }};\n\
+           document.head.appendChild(s);\n\
+         }}, 1000);\n\
+         }})();</script>\n",
+        src = format!("{name}.reload.js"),
+    );
+    let page = match page.rfind("</body>") {
+        Some(at) => format!("{}{watch}{}", &page[..at], &page[at..]),
+        None => page + &watch,
+    };
+    fs::write(html, page).map_err(io(html))?;
+    fs::write(&script, format!("katibReload({version});\n")).map_err(io(&script))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,6 +1029,24 @@ mod tests {
             fs::read(staged.dir.join("n/_katib").join(name)).unwrap(),
             b"PNG"
         );
+    }
+
+    #[test]
+    fn a_preview_reloads_when_its_version_changes() {
+        let dir = TempDir::new("export-reload");
+        dir.write("n/note.html", "<html><body><p>Hi</p></body></html>");
+        let page = dir.0.join("n/note.html");
+        reload_on_change(&page, 7).unwrap();
+        let html = fs::read_to_string(&page).unwrap();
+        assert!(html.starts_with("<html><body><p>Hi</p><script>"), "{html}");
+        assert!(html.ends_with("</script>\n</body></html>"), "{html}");
+        assert!(html.contains("if (v !== 7) location.reload()"), "{html}");
+        assert!(
+            html.contains("s.src = \"note.html.reload.js\" + \"?\""),
+            "{html}"
+        );
+        let script = dir.0.join("n/note.html.reload.js");
+        assert_eq!(fs::read_to_string(&script).unwrap(), "katibReload(7);\n");
     }
 
     #[test]

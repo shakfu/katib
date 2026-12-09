@@ -157,7 +157,7 @@ Live mode draws markdown and local images. A cell's output is one of:
 
 katib takes the first type it reads, in that order. HTML comes before plain text, which for an HTML object is often a long Python repr (19.9 KB for a Great Tables table).
 
-Exports carry HTML as a raw block. Live mode draws an HTML output's first table as a markdown table, with a row spanning the table (a Great Tables title or note) as a bold line; HTML of only scripts and styles draws nothing; other HTML, such as a chart, draws as a notice. A Python kernel sets plotly's renderer to `notebook_connected` before the cells run, as Quarto does (`share/jupyter/lang/python/setup.py`); without it, plotly emits only its own MIME type, which katib does not read.
+Exports and the browser preview carry HTML as a raw block. Live mode draws an HTML output's first table as a markdown table, as Quarto converts one for Word and PDF. Column alignment, bold and italic carry over; colours, borders and fonts do not. A row spanning the table is a line above or below it (a Great Tables title, subtitle or note), or a bold row between body rows (a group heading); HTML of only scripts and styles draws nothing; other HTML, such as a chart, draws as a notice. A Python kernel sets plotly's renderer to `notebook_connected` before the cells run, as Quarto does (`share/jupyter/lang/python/setup.py`); without it, plotly emits only its own MIME type, which katib does not read.
 
 ### 5.2 Display
 

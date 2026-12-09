@@ -138,6 +138,7 @@ From `crates/quarto-core/src/lib.rs` on q2 `main`, 2026-12-09:
 6. Preview: `render_qmd_to_html` on a background thread, never the UI thread, into the WebView from the `TODO.md` spike, re-rendered after edits settle. Built, then removed (below).
 7. Source mapping from the preview to the note, if `RenderOutput` or `PreviewAstOutput` carries locations. Built, then removed with step 6.
 8. Live mode reads notes with `pampa` (candidate 1).
+9. Preview in the browser: the note rendered with its cached outputs, again on each save and each run of its cells.
 
 ### Results: steps 1 to 3 (2026-12-09)
 
@@ -212,6 +213,12 @@ The resident time runs from change detection to output written, from `-v` log ti
 ### Steps 6 and 7: preview, removed (2026-12-09)
 
 A WebView beside the note showed it rendered by q2, and a click moved the caret to the clicked element's line. Both worked. They were removed: live mode is katib's view of a note, and a second view duplicates it. The WebView also drew over GPUI's menus.
+
+### Step 9: preview in the browser (2026-12-09)
+
+"Preview in Browser" (`cmd-shift-r`) renders the open note to HTML, as export does: in-process with q2, else `quarto`, with the cached cell outputs. It opens the page in the default browser and renders again on each save, and when a run of the note's cells ends. A save whose cells are running keeps the page until the run ends, so cells do not flash back to their code.
+
+It is for what live mode cannot draw: a Great Tables table as styled, an interactive chart. It plays the part of `quarto preview` without a server or a WebView. The page loads a version script beside it each second and reloads when the version changes, since a browser lets a `file://` page load a script but not fetch a file. Unchecked in a browser here; no driveable browser is installed.
 
 ### Step 8: live mode reads with q2 (2026-12-09)
 
