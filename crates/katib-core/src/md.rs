@@ -5,6 +5,7 @@
 //! pulldown-cmark over markdown-rs: 0.20 ms against 6.90 ms on a 32 KiB note,
 //! and the editor re-parses on every keystroke (docs/dev/editor-spike.md).
 
+mod fix;
 mod qmd;
 
 use std::ops::Range;
@@ -49,6 +50,8 @@ pub enum Kind {
     /// A fenced div (`::: {.callout-note}`), holding blocks.
     Div {
         classes: Vec<String>,
+        /// Key-value attributes (`title="..."`), in order.
+        attrs: Vec<(String, String)>,
     },
     /// A block with no variant here: HTML, footnote definitions.
     Other,
@@ -160,6 +163,57 @@ pub struct Issue {
     pub error: bool,
     /// q2's title for it, and its code if it has one.
     pub message: String,
+    pub fix: Option<Fix>,
+}
+
+impl Issue {
+    fn shifted(&self, by: usize) -> Self {
+        Self {
+            range: self.range.start + by..self.range.end + by,
+            fix: self.fix.as_ref().map(|f| Fix {
+                range: f.range.start + by..f.range.end + by,
+                ..f.clone()
+            }),
+            ..self.clone()
+        }
+    }
+}
+
+/// A rewrite of an issue's source into what q2 reads as meant: `range` becomes `text`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fix {
+    /// What the rewrite does, as a command.
+    pub label: String,
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+/// `source` with every issue's fix applied, repeated while fixes remain: a link
+/// definition can be deleted only once no reference link uses it.
+pub fn fix_all(source: &str) -> String {
+    let mut text = source.to_owned();
+    // Each pass fixes at least one issue; the bound guards against a fix that recurs.
+    for _ in 0..8 {
+        let mut fixes: Vec<Fix> = parse_qmd(&text)
+            .issues
+            .into_iter()
+            .filter_map(|i| i.fix)
+            .collect();
+        fixes.sort_by_key(|f| f.range.start);
+        fixes.dedup_by(|later, kept| later.range.start < kept.range.end);
+        if fixes.is_empty() {
+            break;
+        }
+        for fix in fixes.iter().rev() {
+            text.replace_range(fix.range.clone(), &fix.text);
+            // Deleting adjacent definitions together can leave two blank lines.
+            let at = fix.range.start;
+            if fix.text.is_empty() && text[..at].ends_with("\n\n") && text[at..].starts_with('\n') {
+                text.remove(at);
+            }
+        }
+    }
+    text
 }
 
 /// Parse `source` into its top-level blocks, as q2 reads it (`qmd`).
@@ -175,15 +229,29 @@ fn options() -> Options {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
-/// The ranges of `source`'s link reference definitions (`[a]: url`), in order.
-fn link_definitions(source: &str) -> Vec<Range<usize>> {
+/// A link reference definition (`[label]: dest "title"`).
+struct LinkDefinition {
+    /// Lower case, with runs of white space as one space, as labels match.
+    label: String,
+    range: Range<usize>,
+    dest: String,
+    title: Option<String>,
+}
+
+/// `source`'s link reference definitions, in order.
+fn link_definitions(source: &str) -> Vec<LinkDefinition> {
     let parser = Parser::new_ext(source, options());
     let mut out: Vec<_> = parser
         .reference_definitions()
         .iter()
-        .map(|(_, d)| d.span.clone())
+        .map(|(label, d)| LinkDefinition {
+            label: fix::label(label),
+            range: d.span.clone(),
+            dest: d.dest.to_string(),
+            title: d.title.as_ref().map(|t| t.to_string()),
+        })
         .collect();
-    out.sort_by_key(|r| r.start);
+    out.sort_by_key(|d| d.range.start);
     out
 }
 

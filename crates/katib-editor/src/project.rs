@@ -225,6 +225,31 @@ pub fn reproject(
     out
 }
 
+/// A div's `title` attribute as a paragraph mapped to the value in its opening line.
+fn title_node(text: &str, div: Range<usize>, title: &str) -> Option<Node> {
+    let line = &text[div.start
+        ..text[div.start..]
+            .find('\n')
+            .map_or(text.len(), |i| div.start + i)];
+    let at = line.find("title=")? + "title=".len();
+    let quoted = line[at..].starts_with(['"', '\'']);
+    let start = at + usize::from(quoted);
+    let len = match quoted {
+        true => line[start..].find(&line[at..at + 1])?,
+        false => line[start..].find([' ', '}']).unwrap_or(line.len() - start),
+    };
+    let range = div.start + start..div.start + start + len;
+    Some(Node {
+        kind: Kind::Paragraph,
+        range: range.clone(),
+        children: vec![Node {
+            kind: Kind::Text(title.to_owned()),
+            range,
+            children: Vec::new(),
+        }],
+    })
+}
+
 /// The callout class among a div's `classes`, if it has one.
 fn callout(classes: &[String]) -> Option<&str> {
     classes.iter().map(String::as_str).find(|c| {
@@ -424,23 +449,37 @@ impl Cx<'_> {
                 children: self.paragraph(node),
                 span: None,
             },
-            // A callout's own title is its first heading, which replaces the type's name
-            // and draws as that name does.
-            Kind::Div { classes } if let Some(class) = callout(classes) => {
+            // A callout's own title, its `title` attribute or else its first heading,
+            // replaces the type's name and draws as that name does. A minimal one has none.
+            Kind::Div { classes, attrs } if let Some(class) = callout(classes) => {
+                let attr = |k: &str| attrs.iter().find(|(key, _)| key == k).map(|(_, v)| v);
                 let mut children = blocks(self)?;
-                let titled = matches!(children.first(), Some(BlockNode::Heading { .. }));
-                if titled
-                    && let BlockNode::Heading {
-                        children: title, ..
-                    } = children.remove(0)
-                {
-                    let name = format!("{class}-title").into();
-                    let title = vec![BlockNode::Paragraph(title)];
+                if attr("appearance").is_some_and(|a| a == "minimal") {
+                    return Some(BlockNode::Surface {
+                        name: format!("{class}-minimal").into(),
+                        children,
+                        span: None,
+                    });
+                }
+                let title = match attr("title") {
+                    Some(title) => {
+                        title_node(self.text, node.range.clone(), title).map(|n| self.paragraph(&n))
+                    }
+                    None if matches!(children.first(), Some(BlockNode::Heading { .. })) => {
+                        match children.remove(0) {
+                            BlockNode::Heading { children, .. } => Some(children),
+                            _ => None,
+                        }
+                    }
+                    None => None,
+                };
+                let titled = title.is_some();
+                if let Some(title) = title {
                     children.insert(
                         0,
                         BlockNode::Surface {
-                            name,
-                            children: title,
+                            name: format!("{class}-title").into(),
+                            children: vec![BlockNode::Paragraph(title)],
                             span: None,
                         },
                     );

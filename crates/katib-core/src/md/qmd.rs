@@ -14,7 +14,7 @@ use quarto_error_reporting::{DiagnosticKind, DiagnosticMessage};
 use quarto_source_map::SourceInfo;
 use tree_sitter_qmd::MarkdownParser;
 
-use super::{Align, Issue, Kind, Node, Parsed, push_text, trim_end};
+use super::{Align, Fix, Issue, Kind, LinkDefinition, Node, Parsed, fix, push_text, trim_end};
 
 /// Blocks kept by text; dropped whole past this many, as an edit leaves old ones behind.
 const CACHE_MAX: usize = 4096;
@@ -37,13 +37,16 @@ thread_local! {
 pub(super) fn parse(source: &str) -> Parsed {
     let top = super::parse(source);
     let mut out = Parsed::default();
-    commonmark_only(source, &top, &mut out.issues);
-    for range in super::link_definitions(source) {
-        let end = range.start + source[range.clone()].trim_end().len();
+    let defs = super::link_definitions(source);
+    let mut used = Vec::new();
+    commonmark_only(source, &top, &defs, &mut used, &mut out.issues);
+    for def in defs {
+        let range = def.range.start..def.range.start + source[def.range.clone()].trim_end().len();
         out.issues.push(Issue {
-            range: range.start..end,
+            range: range.clone(),
             error: false,
             message: "q2 does not read link definitions: it shows this as text (Q-2-45)".into(),
+            fix: (!used.contains(&def.label)).then(|| fix::delete_definition(source, range)),
         });
     }
     STATE.with_borrow_mut(|state| {
@@ -69,10 +72,8 @@ pub(super) fn parse(source: &str) -> Parsed {
             let by = range.start;
             out.nodes
                 .extend(parsed.nodes.iter().cloned().map(|n| n.shifted(by)));
-            out.issues.extend(parsed.issues.iter().map(|i| Issue {
-                range: i.range.start + by..i.range.end + by,
-                ..i.clone()
-            }));
+            out.issues
+                .extend(parsed.issues.iter().map(|i| i.shifted(by)));
         }
     });
     out
@@ -82,29 +83,48 @@ pub(super) fn parse(source: &str) -> Parsed {
 /// underlined (setext) heading, and a reference link (its definition is marked in
 /// `parse`). Pandoc, which exports Docx and
 /// PDF, reads both as CommonMark does.
-fn commonmark_only(source: &str, nodes: &[Node], out: &mut Vec<Issue>) {
+fn commonmark_only(
+    source: &str,
+    nodes: &[Node],
+    defs: &[LinkDefinition],
+    used: &mut Vec<String>,
+    out: &mut Vec<Issue>,
+) {
     for node in nodes {
         let text = &source[node.range.clone()];
-        let message = match node.kind {
-            Kind::Heading(_) if !text.trim_start().starts_with('#') => {
-                Some("q2 reads this as a paragraph: it reads only # headings")
-            }
+        // pulldown-cmark leaves a collapsed link's `[]` out of its range.
+        let collapsed = source[node.range.end..].starts_with("[]");
+        let issue = match node.kind {
+            Kind::Heading(_) if !text.trim_start().starts_with('#') => Some((
+                "q2 reads this as a paragraph: it reads only # headings",
+                fix::setext(source, node.range.clone()),
+                node.range.clone(),
+            )),
             // `[a](b)` ends with `)`, an autolink with `>`; `[a][b]`, `[a][]` and `[a]` with `]`.
             Kind::Link { .. } | Kind::Image { .. } if text.ends_with(']') => {
-                Some("q2 does not read reference links; write [text](url) (Q-2-45)")
+                if let Some((_, _, name)) = fix::reference_parts(text) {
+                    used.push(fix::label(name));
+                }
+                let range = node.range.start..node.range.end + if collapsed { 2 } else { 0 };
+                Some((
+                    "q2 does not read reference links; write [text](url) (Q-2-45)",
+                    fix::reference_link(source, node.range.clone(), defs).map(|f| Fix {
+                        range: range.clone(),
+                        ..f
+                    }),
+                    range,
+                ))
             }
             _ => None,
         };
-        // pulldown-cmark leaves a collapsed link's `[]` out of its range.
-        let collapsed = source[node.range.end..].starts_with("[]") && message.is_some();
-        let end = node.range.end + if collapsed { 2 } else { 0 };
-        match message {
-            Some(message) => out.push(Issue {
-                range: node.range.start..end,
+        match issue {
+            Some((message, fix, range)) => out.push(Issue {
+                range,
                 error: false,
                 message: message.into(),
+                fix,
             }),
-            None => commonmark_only(source, &node.children, out),
+            None => commonmark_only(source, &node.children, defs, used, out),
         }
     }
 }
@@ -186,15 +206,23 @@ fn convert(text: &str, parser: &mut MarkdownParser) -> Parsed {
             let repaired =
                 crate::export::q2_escape_quotes(&lined).is_some_and(|t| read(&t).is_ok());
             let range = trim_end(text, 0..text.len());
-            let issue = (!repaired && !range.is_empty()).then(|| Issue {
-                range,
-                error: true,
-                message: format!(
-                    "q2 cannot read this block: {}",
-                    diagnostics.first().map(message).unwrap_or_default()
-                ),
-            });
-            return fallback(issue.into_iter().collect());
+            let mut parsed = fallback(Vec::new());
+            let fix = match &parsed.nodes[..] {
+                [node] => fix::code_block(text, node),
+                _ => None,
+            };
+            parsed
+                .issues
+                .extend((!repaired && !range.is_empty()).then(|| Issue {
+                    range,
+                    error: true,
+                    message: format!(
+                        "q2 cannot read this block: {}",
+                        diagnostics.first().map(message).unwrap_or_default()
+                    ),
+                    fix,
+                }));
+            return parsed;
         }
     };
     let (doc, diagnostics) = diagnostics;
@@ -206,10 +234,15 @@ fn convert(text: &str, parser: &mut MarkdownParser) -> Parsed {
         .filter_map(|d| {
             let r = range(d.location.as_ref()?)?;
             let range = trim_end(text, r.start.min(text.len())..r.end.min(text.len()));
+            let fix = match d.code.as_deref() {
+                Some("Q-2-54") => fix::definition_list(text, range.start),
+                _ => None,
+            };
             (!range.is_empty()).then(|| Issue {
                 range,
                 error: false,
                 message: message(d),
+                fix,
             })
         })
         .collect();
@@ -315,6 +348,12 @@ impl Cx<'_> {
                 ..Node::new(
                     Kind::Div {
                         classes: d.attr.1.clone(),
+                        attrs: d
+                            .attr
+                            .2
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
                     },
                     at,
                 )
@@ -631,7 +670,7 @@ mod tests {
 
     #[test]
     fn a_closed_div_is_one_block_and_an_open_one_is_not() {
-        let text = "::: {.callout-note}\nHi\n\nThere\n:::\n\nAfter\n";
+        let text = "::: {.callout-note title=\"T\" collapse=true}\nHi\n\nThere\n:::\n\nAfter\n";
         let p = parse_qmd(text);
         let [div, after] = &p.nodes[..] else {
             panic!("{:?}", kinds(&p))
@@ -639,10 +678,14 @@ mod tests {
         assert_eq!(
             div.kind,
             Kind::Div {
-                classes: vec!["callout-note".into()]
+                classes: vec!["callout-note".into()],
+                attrs: vec![
+                    ("title".into(), "T".into()),
+                    ("collapse".into(), "true".into())
+                ],
             }
         );
-        assert_eq!(div.range, 0..33);
+        assert_eq!(div.range, 0..text.find("\n\nAfter").unwrap());
         assert_eq!(div.children.len(), 2);
         assert_eq!(after.range, text.find("After").unwrap()..text.len() - 1);
         // Being typed: no closing fence yet, so each block is read alone.
@@ -797,6 +840,70 @@ mod tests {
             .map(|(k, t, s)| (k.to_string(), t.to_string(), *s))
             .collect();
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn fixes_rewrite_into_what_q2_reads() {
+        let text = concat!(
+            "Title\n=====\n\n",
+            "Two\nlines\n---\n\n",
+            "> Quoted\n> ===\n\n",
+            "[a][r], [r][], ![i][R] and [x][s].\n\n",
+            "[r]: https://r.org \"A \\\"T\\\"\"\n",
+            "[s]: <a b.png>\n\n",
+            "Term\n: one\n\n",
+            "Many\n: a\n: b\n  more\n\n",
+            "    let x = 1;\n    x\n\n",
+            "```python title=\"a b.py\" numbered\nx\n```\n",
+        );
+        let p = parse_qmd(text);
+        let fixes: Vec<_> = p
+            .issues
+            .iter()
+            .map(|i| {
+                i.fix
+                    .as_ref()
+                    .map(|f| (&text[f.range.clone()], f.text.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            fixes,
+            [
+                Some(("Title\n=====", "# Title")),
+                Some(("Two\nlines\n---", "## Two lines")),
+                // In a quote, the rewrite would drop the `>`.
+                None,
+                Some(("[a][r]", "[a](https://r.org \"A \\\"T\\\"\")")),
+                Some(("[r][]", "[r](https://r.org \"A \\\"T\\\"\")")),
+                Some(("![i][R]", "![i](https://r.org \"A \\\"T\\\"\")")),
+                Some(("[x][s]", "[x](<a b.png>)")),
+                // Links use both definitions still.
+                None,
+                None,
+                Some(("Term\n: one", "- **Term**: one")),
+                Some(("Many\n: a\n: b\n  more", "- **Many**\n  - a\n  - b more")),
+                Some(("Many\n: a\n: b\n  more", "- **Many**\n  - a\n  - b more")),
+                Some(("    let x = 1;\n    x", "```\nlet x = 1;\nx\n```")),
+                Some((
+                    "```python title=\"a b.py\" numbered",
+                    "```{.python .numbered title=\"a b.py\"}"
+                )),
+            ]
+        );
+        // Applied together, then the unused definitions deleted, nothing is left to mark
+        // but the quoted heading.
+        let fixed = crate::md::fix_all(text);
+        let left: Vec<_> = parse_qmd(&fixed)
+            .issues
+            .iter()
+            .map(|i| fixed[i.range.clone()].to_owned())
+            .collect();
+        assert_eq!(left, ["Quoted\n> ==="], "{fixed}");
+        assert!(
+            !fixed.contains("[r]:") && !fixed.contains("[s]:"),
+            "{fixed}"
+        );
+        assert!(fixed.contains("[x](<a b.png>).\n\n- **Term**"), "{fixed}");
     }
 
     #[test]

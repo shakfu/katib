@@ -132,17 +132,37 @@ fn a_click_shows_the_blocks_markdown(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn callouts_draw_as_titled_boxes(cx: &mut TestAppContext) {
-    let text = "::: {.callout-note}\nPlain.\n:::\n\n::: {.callout-tip}\n## Own title\n\nBody.\n:::\n\n::: {.aside}\nQuoted.\n:::\n";
+    let text = concat!(
+        "::: {.callout-note}\nPlain.\n:::\n\n",
+        "::: {.callout-tip}\n## Own title\n\nBody.\n:::\n\n",
+        "::: {.callout-warning title=\"Mind it\"}\nW.\n:::\n\n",
+        "::: {.callout-caution appearance=\"minimal\"}\nM.\n:::\n\n",
+        "::: {.aside}\nQuoted.\n:::\n",
+    );
     let (window, editor) = open(cx, text);
     let texts = drawn(window, cx);
-    for shown in ["Note", "Plain.", "Own title", "Body.", "Quoted."] {
+    for shown in [
+        "Note",
+        "Plain.",
+        "Own title",
+        "Body.",
+        "Mind it",
+        "W.",
+        "M.",
+        "Quoted.",
+    ] {
         assert!(texts.iter().any(|t| t == shown), "{shown:?} in {texts:?}");
     }
-    // The heading replaces the type's name; a div of another class has none.
-    assert!(
-        !texts.iter().any(|t| t == "Tip" || t == "Aside"),
-        "{texts:?}"
-    );
+    // An own title replaces the type's name; a minimal callout and a div of another
+    // class have none.
+    for hidden in ["Tip", "Warning", "Caution", "Aside"] {
+        assert!(
+            !texts.iter().any(|t| t == hidden),
+            "{hidden:?} in {texts:?}"
+        );
+    }
+    // The title attribute's text maps to its value in the opening line.
+    leaf_at(window, &editor, text.find("Mind it").unwrap(), cx);
     let names = editor.read_with(cx, |e, _| {
         e.projection
             .segments
@@ -155,7 +175,16 @@ fn callouts_draw_as_titled_boxes(cx: &mut TestAppContext) {
             })
             .collect::<Vec<_>>()
     });
-    assert_eq!(names, ["callout-note", "callout-tip-titled", "quote"]);
+    assert_eq!(
+        names,
+        [
+            "callout-note",
+            "callout-tip-titled",
+            "callout-warning-titled",
+            "callout-caution-minimal",
+            "quote"
+        ]
+    );
     // The heading draws in a title box, as a paragraph, not as a heading.
     let title = editor.read_with(cx, |e, _| {
         e.projection
@@ -192,4 +221,74 @@ fn q2_spans_draw_their_text_and_map_to_it(cx: &mut TestAppContext) {
     let leaf = editor.read_with(cx, |e, _| e.projection.leaves[0].clone());
     assert_eq!(leaf.to_source(5), text.find("under]").unwrap());
     assert_eq!(leaf.to_source(15), text.find("marked]").unwrap());
+}
+
+#[gpui_kit::test]
+fn a_marks_fix_applies_from_its_message(cx: &mut TestAppContext) {
+    let text = "Fine.\n\nTitle\n=====\n\nEnd.\n";
+    let (window, editor) = open(cx, text);
+    let (marked, line) = leaf_at(window, &editor, text.find("Title").unwrap(), cx);
+    let over = point(marked.left() + px(4.), marked.top() + line / 2.);
+    cx.update_window(window, |_, window, cx| window.pointer_move(over, None, cx))
+        .unwrap();
+    drawn(window, cx);
+    let label = editor.read_with(cx, |e, _| {
+        e.hover
+            .as_ref()
+            .and_then(|(i, _)| i.fix.as_ref())
+            .map(|f| f.label.clone())
+    });
+    assert_eq!(label.as_deref(), Some("Write as a # heading"));
+    // The pointer moves into the message, which stays, and clicks its button.
+    let tip = editor
+        .read_with(cx, |e, _| e.hover_bounds.get())
+        .expect("the message's bounds");
+    let button = point(tip.left() + px(16.), tip.bottom() - px(12.));
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(button, None, cx)
+    })
+    .unwrap();
+    drawn(window, cx);
+    assert!(editor.read_with(cx, |e, _| e.hover.is_some()));
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_down(button, MouseButton::Left, cx);
+        window.pointer_up(button, MouseButton::Left, cx);
+    })
+    .unwrap();
+    drawn(window, cx);
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.text(), "Fine.\n\n# Title\n\nEnd.\n");
+        assert_eq!(e.head(), 0);
+        assert!(e.hover.is_none() && e.projection.issues.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn fixes_apply_at_the_caret_and_to_the_whole_note(cx: &mut TestAppContext) {
+    let text = "See [a][r].\n\n[r]: https://r.org\n\nTitle\n---\n";
+    let (window, editor) = open(cx, text);
+    // The caret's block shows no marks, but its fix applies.
+    let at = text.find("[a]").unwrap() + 1;
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |e, cx| {
+            window.focus(&e.focus, cx);
+            e.doc.move_to(at, false);
+        })
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "cmd-.");
+    let fixed = "See [a](https://r.org).\n\n[r]: https://r.org\n\nTitle\n---\n";
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), fixed);
+    assert_eq!(editor.read_with(cx, |e, _| e.head()), at);
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(super::FixAll), cx)
+    })
+    .unwrap();
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "See [a](https://r.org).\n\n## Title\n"
+    );
+    // One undo step.
+    cx.simulate_keystrokes(window, "cmd-z");
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), fixed);
 }
