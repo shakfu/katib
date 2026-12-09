@@ -607,6 +607,25 @@ impl Cx<'_> {
         Some(blocks)
     }
 
+    /// Blocks for a markdown output; one with no formatted form shows its source.
+    fn markdown(&mut self, text: &str) -> Vec<BlockNode> {
+        let mut cx = Cx {
+            text,
+            keys: &mut *self.keys,
+            leaves: &mut *self.leaves,
+            outputs: &mut *self.outputs,
+            reuse: self.reuse,
+            reused: &mut *self.reused,
+        };
+        md::parse(text)
+            .iter()
+            .map(|node| {
+                cx.block(node)
+                    .unwrap_or_else(|| cx.code(text[node.range.clone()].to_owned()))
+            })
+            .collect()
+    }
+
     /// Blocks for a cell's outputs. Their leaves stand for the cell's `source`
     /// and show none of its bytes.
     fn outputs(&mut self, outputs: &[Output], source: &Range<usize>) -> Vec<BlockNode> {
@@ -614,22 +633,7 @@ impl Cx<'_> {
         let mut blocks = Vec::new();
         for output in outputs {
             match output {
-                Output::Markdown(text) => {
-                    let mut cx = Cx {
-                        text,
-                        keys: &mut *self.keys,
-                        leaves: &mut *self.leaves,
-                        outputs: &mut *self.outputs,
-                        reuse: self.reuse,
-                        reused: &mut *self.reused,
-                    };
-                    for node in md::parse(text) {
-                        let block = cx.block(&node);
-                        blocks.push(
-                            block.unwrap_or_else(|| cx.code(text[node.range.clone()].to_owned())),
-                        );
-                    }
-                }
+                Output::Markdown(text) => blocks.extend(self.markdown(text)),
                 Output::Image(path) => {
                     let key = self.key();
                     let mut inline = Inline {
@@ -645,6 +649,12 @@ impl Cx<'_> {
                     });
                     blocks.push(BlockNode::Paragraph(inline.para.with_leaf_key(key)));
                 }
+                Output::Html {
+                    live: Some(text), ..
+                } => blocks.extend(self.markdown(text)),
+                Output::Html { live: None, .. } => blocks.push(self.code(
+                    "Interactive HTML output: exports show it; live mode cannot.".to_owned(),
+                )),
                 Output::Text(text) => blocks.push(self.code(text.trim_end().to_owned())),
                 Output::Error(text) => blocks.push(self.code(format!("Error: {text}"))),
             }
@@ -1120,6 +1130,7 @@ mod tests {
                     .map(|o| match o {
                         Output::Markdown(m) => serde_json::json!({"output_type": "execute_result", "data": {"text/markdown": m}}),
                         Output::Text(s) => serde_json::json!({"output_type": "stream", "text": s}),
+                        Output::Html { html, .. } => serde_json::json!({"output_type": "display_data", "data": {"text/html": html}}),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -1178,6 +1189,36 @@ mod tests {
         let raw = project_with(BOARD, Some(pl + 2), Some(&r));
         assert!(blocks(&raw).contains(&"paragraph".to_string()));
         assert!(!blocks(&raw).contains(&"table".to_string()));
+    }
+
+    #[test]
+    fn html_outputs_draw_their_table_or_a_notice() {
+        let html = |h: &str| Output::Html {
+            html: h.into(),
+            live: None,
+        };
+        let r = record(&[(
+            "print(1)\n",
+            &[
+                html("<script>window.PlotlyConfig = {};</script>"),
+                html(
+                    "<div><style>td {}</style><table><tr><td colspan=\"2\">T</td></tr><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></div>",
+                ),
+                html("<div class=\"plotly-graph-div\"></div><script>Plotly.newPlot()</script>"),
+            ],
+        )]);
+        let p = project_with("x\n\n```{python}\nprint(1)\n```\n", Some(0), Some(&r));
+        // The loader draws nothing; the table's title is a line above it.
+        assert_eq!(
+            blocks(&p),
+            [
+                "paragraph",
+                "code \"print(1)\"",
+                "paragraph",
+                "table",
+                "code \"Interactive HTML output: exports show it; live mode cannot.\""
+            ]
+        );
     }
 
     #[test]

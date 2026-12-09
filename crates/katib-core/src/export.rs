@@ -718,6 +718,11 @@ impl Staged {
                     fs::copy(&from, &to).map_err(|e| ExportError::Io(from.clone(), e))?;
                     format!("![](_katib/{name})")
                 }
+                // Raw HTML: HTML formats draw it; others take what their writer keeps.
+                Output::Html { html: h, .. } => {
+                    let fence = if h.contains("```") { "~~~~" } else { "```" };
+                    format!("{fence}{{=html}}\n{}\n{fence}", h.trim_end())
+                }
                 Output::Text(t) => fenced(t),
                 Output::Error(e) => fenced(&format!("Error: {e}")),
             });
@@ -966,7 +971,10 @@ mod tests {
                 ),
                 (
                     "print(1)\n",
-                    serde_json::json!([{"output_type": "stream", "text": "1\n"}]),
+                    serde_json::json!([
+                        {"output_type": "stream", "text": "1\n"},
+                        {"output_type": "display_data", "data": {"text/html": "<table><tr><td>1</td></tr></table>\n", "text/plain": "T"}},
+                    ]),
                 ),
             ],
         );
@@ -983,7 +991,7 @@ mod tests {
         assert_eq!(
             staged.text,
             format!(
-                "# Board\n\n\n\n| a |\n|---|\n| 1 |\n\n![](_katib/{name})\n\n```{{python}}\nprint(1)\n```\n\n```\n1\n```\n\nEnd.\n"
+                "# Board\n\n\n\n| a |\n|---|\n| 1 |\n\n![](_katib/{name})\n\n```{{python}}\nprint(1)\n```\n\n```\n1\n```\n\n```{{=html}}\n<table><tr><td>1</td></tr></table>\n```\n\nEnd.\n"
             )
         );
         assert_eq!(

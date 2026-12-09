@@ -13,6 +13,8 @@ base64 = "0.22"
 serde_json = "1"
 # Parses the compute URL with the parser reqwest uses to connect.
 url = "2"
+# Live mode draws an HTML table output (Great Tables, pandas) as a markdown table.
+scraper = "0.26"
 # In-process HTML and Reveal.js export (docs/dev/q2-integration.md, q2-core variant).
 quarto-core.workspace = true
 quarto-system-runtime.workspace = true

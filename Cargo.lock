@@ -5304,6 +5304,7 @@ dependencies = [
  "quarto-source-map",
  "quarto-system-runtime",
  "rusqlite",
+ "scraper",
  "serde_json",
  "sha2 0.11.1",
  "tree-sitter",
