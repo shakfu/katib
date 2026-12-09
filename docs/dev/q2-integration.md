@@ -1,6 +1,6 @@
 # q2 crates for katib
 
-Status, 2026-12-09. On `main`: a plan, deferred until the crates katib needs are on crates.io (`TODO.md`, "Quarto and q2"). On branch `q2-core`: in-process rendering, steps 1 to 7 built ("Variant: `q2-core` branch", below).
+Status, 2026-12-09. On `main`: a plan, deferred until the crates katib needs are on crates.io (`TODO.md`, "Quarto and q2"). On branch `q2-core`: steps 1 to 5, 8 and 9 built; 6 and 7 built and removed ("Variant: `q2-core` branch", below). Not merged: the branch waits for q2 2.0 and crate publication, rechecked January 2027.
 
 [q2](https://github.com/quarto-dev/q2) is the Rust rewrite of Quarto: 60 crates in one workspace, MIT, 2.0 expected January 2027 ([#1495](https://github.com/quarto-dev/q2/discussions/1495)). This file lists which crates katib would use, and what blocks each. Facts come from each crate's `Cargo.toml` on `main` as of this date.
 
@@ -162,7 +162,7 @@ No version in `main`'s lockfile changes; the branch adds 390 packages (853 to 12
 | katib `q2-core`, nothing called yet | 9 min 5 s | 43 MB |
 | probe (`quarto-core` alone, rendering) | 6 min 39 s | 102 MB |
 
-The probe's 102 MB is about 38 MB of code and 57 MB of constant data, mostly resources embedded with `include_dir!`. Expect katib near 140 MB once it renders; not measured.
+The probe's 102 MB is about 38 MB of code and 57 MB of constant data, mostly resources embedded with `include_dir!`. katib with in-process rendering and `pampa` (steps 4 to 9): 150 MB release on macOS, 132 MB stripped, 2026-12-09. The table's sizes are unstripped.
 
 **Render time**, `demo/Idea Box/Eurorack Platform.md` (7.6 KB) to HTML:
 

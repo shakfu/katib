@@ -46,6 +46,10 @@ quarto-error-reporting = "0.4.1"
 [profile.dev.package."*"]
 opt-level = 2
 
+# 18 MB of the q2-core release binary's 150 MB are symbols.
+[profile.release]
+strip = "symbols"
+
 # Copied from q2's workspace at the pinned commit: a dependency's [patch] does not apply to its
 # consumers, and quarto-core needs this runtimelib fork. Recheck on each q2 bump. The lockfile
 # must also hold jupyter-protocol 2.0.0 from the fork only (cargo update -p
