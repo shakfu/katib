@@ -218,21 +218,24 @@ A WebView beside the note showed it rendered by q2, and a click moved the caret 
 Live mode draws a note as q2 reads it (`md::parse_qmd`). Link maintenance and the index keep `pulldown-cmark` (`md::parse`): q2 reads no reference links, and a move must still rewrite them.
 
 - **Blocks.** `pulldown-cmark` splits the note into top-level blocks, with a closed fenced div kept whole. `pampa` reads each block alone, cached by its text. q2's grammar (`tree-sitter-qmd`) was the first splitter, but after a syntax error it reads the rest of the note as one error node or flat tokens. While typing, that is most keystrokes.
-- **Errors.** A block `pampa` rejects is drawn as `pulldown-cmark` reads it, and marked unless export's quote escape (step 4) makes it parse. q2 warnings are marked where they point, except raw HTML (`Q-2-9`). The caret's segment shows no marks.
-- **Callouts.** A fenced div draws as a blockquote; katib registers no gpui-kit block surfaces.
+- **Errors.** A block `pampa` rejects is drawn as `pulldown-cmark` reads it, and marked unless export's quote escape (step 4) makes it parse. q2 warnings are marked where they point, except raw HTML (`Q-2-9`). Errors are red, warnings amber. The caret's segment shows no marks. Hovering a mark shows q2's message.
+- **Callouts.** A `callout-<type>` div draws as a gpui-kit block surface: a tinted box titled with its type, or with its first heading as Quarto does; either title draws in the callout's colour. Another div draws as a blockquote.
+- **Inline syntax.** Attribute spans show their text, styled for `.underline`, `.mark` and the edit marks (`[++ ]`, `[-- ]`, `[!! ]`). Shortcodes draw as code; citations and cross-references draw as written, styled as links. Math, footnotes, super- and subscripts stay as written.
+- **Tests.** `katib-editor/src/view/tests.rs` drives the editor in gpui-kit's headless window (`test-support`): clicks, hovers and the text drawn. Colours are not checked.
 - **Cost.** On a 7.6 KB note: 0.75 ms mean per keystroke, 1.4 ms worst, against 0.3 ms for `pulldown-cmark` alone. A first read is 32-40 ms. The 34 demo notes read in 80 ms with no marks.
 
 Where q2 and CommonMark differ, live mode now shows q2's reading:
 
 | Source | Shown | Mark |
 |-|-|-|
-| Setext heading (`===` underline) | paragraph | none |
-| Reference link `[a][b]` | literal brackets | none |
+| Setext heading (`===` underline) | paragraph | warning (katib) |
+| Reference link `[a][b]` | literal brackets | warning (katib) |
+| Link definition `[b]: url` | a paragraph | warning (katib) |
 | Indented code | CommonMark code block | error |
 | Fence info `` ```rust title `` | CommonMark code block | error |
 | Definition list | a paragraph per line | warning (`Q-2-54`) |
 
-The table records the q2 commit pinned here; q2 documents these differences in `docs/guides/authoring/migrating-markdown.qmd`. Docx and PDF export still go through Pandoc, which reads the unmarked rows the CommonMark way.
+The table records the q2 commit pinned here; q2 documents these differences in `docs/guides/authoring/migrating-markdown.qmd`. q2 reports nothing for the first three rows, so katib marks them from its CommonMark read. Docx and PDF export still go through Pandoc, which reads every row the CommonMark way.
 
 Live mode needs `pampa` only, not `quarto-core`. It could reach `main` apart from the in-process render.
 

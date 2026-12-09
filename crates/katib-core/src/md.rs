@@ -57,6 +57,12 @@ pub enum Kind {
     Emphasis,
     Strong,
     Strikethrough,
+    /// q2's `[text]{.underline}`, and an insert (`[++text]`).
+    Underline,
+    /// q2's `[text]{.mark}`, and a highlight (`[!!text]`).
+    Highlight,
+    /// q2's `[text]{...}` with other attributes: its text, unstyled.
+    Span,
     Link {
         url: String,
     },
@@ -87,6 +93,9 @@ impl Kind {
                 | Kind::Emphasis
                 | Kind::Strong
                 | Kind::Strikethrough
+                | Kind::Underline
+                | Kind::Highlight
+                | Kind::Span
                 | Kind::Link { .. }
                 | Kind::Image { .. }
                 | Kind::Code(_)
@@ -149,6 +158,8 @@ pub struct Parsed {
 pub struct Issue {
     pub range: Range<usize>,
     pub error: bool,
+    /// q2's title for it, and its code if it has one.
+    pub message: String,
 }
 
 /// Parse `source` into its top-level blocks, as q2 reads it (`qmd`).
@@ -156,16 +167,31 @@ pub fn parse_qmd(source: &str) -> Parsed {
     qmd::parse(source)
 }
 
-/// Parse `source` into its top-level blocks. GFM tables, strikethrough, task
-/// lists and footnotes are on, as is YAML front matter.
-pub fn parse(source: &str) -> Vec<Node> {
-    let options = Options::ENABLE_TABLES
+fn options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+}
+
+/// The ranges of `source`'s link reference definitions (`[a]: url`), in order.
+fn link_definitions(source: &str) -> Vec<Range<usize>> {
+    let parser = Parser::new_ext(source, options());
+    let mut out: Vec<_> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, d)| d.span.clone())
+        .collect();
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+/// Parse `source` into its top-level blocks. GFM tables, strikethrough, task
+/// lists and footnotes are on, as is YAML front matter.
+pub fn parse(source: &str) -> Vec<Node> {
     let mut stack = vec![Node::new(Kind::Other, 0..source.len())];
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         let leaf = match event {
             Event::Start(tag) => {
                 stack.push(Node::new(kind(tag), range));

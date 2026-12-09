@@ -5,16 +5,21 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    base::text::editor_host::{FlowPosition, LeafGeometry, RenderContext, collect_leaf_geometry},
+    base::text::{
+        MarkdownExtensions,
+        editor_host::{FlowPosition, LeafGeometry, RenderContext, collect_leaf_geometry},
+    },
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Escape, Input, InputEvent, InputState},
+        label::Label,
         menu::ContextMenuExt as _,
         v_flex,
     },
@@ -27,7 +32,61 @@ use katib_core::{
     complete::{completion_edit, wiki_query},
 };
 
-use crate::{Document, Projection, reproject};
+use crate::{Document, Projection, project::CALLOUTS, reproject};
+
+/// How blocks draw: a link click only places the caret, and callouts are boxes.
+fn render_context(cx: &App) -> RenderContext {
+    let mut callouts = MarkdownExtensions::default();
+    for kind in CALLOUTS {
+        callouts = callouts
+            .block_surface(format!("callout-{kind}"), move |_, cx| {
+                callout(kind, true, cx)
+            })
+            .block_surface(format!("callout-{kind}-titled"), move |_, cx| {
+                callout(kind, false, cx)
+            })
+            .block_surface(format!("callout-{kind}-title"), move |_, cx| {
+                div()
+                    .text_color(callout_color(kind, cx))
+                    .font_weight(FontWeight::SEMIBOLD)
+            });
+    }
+    RenderContext::from_app(cx)
+        .on_link_click(|_, _, _, _| {})
+        .with_markdown_extensions(Arc::new(callouts))
+}
+
+/// A callout of `kind` (`note`, ...), with the kind as its title unless it has its own.
+fn callout(kind: &'static str, title: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = callout_color(kind, cx);
+    let name = kind[..1].to_ascii_uppercase() + &kind[1..];
+    v_flex()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_l_4()
+        .border_color(color)
+        .bg(color.opacity(0.08))
+        .rounded(theme.radius)
+        .when(title, |d| {
+            d.child(
+                Label::new(name)
+                    .text_color(color)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+        })
+}
+
+fn callout_color(kind: &str, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match kind {
+        "note" => theme.info,
+        "tip" => theme.success,
+        "important" => theme.danger,
+        _ => theme.warning,
+    }
+}
 
 const CONTEXT: &str = "KatibEditor";
 
@@ -224,6 +283,8 @@ pub struct LiveEditor {
     menu_actions: Rc<Vec<(SharedString, Box<dyn Action>)>>,
     /// The caret from the last prepaint, in window coordinates; anchors the menu.
     caret: Option<Bounds<Pixels>>,
+    /// The message of the q2 issue under the pointer, and where the pointer entered it.
+    hover: Option<(String, Point<Pixels>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -250,7 +311,7 @@ impl LiveEditor {
             selecting: false,
             click_at: None,
             // Clicking a link in the editor places the caret; it does not open the link.
-            context: RenderContext::from_app(cx).on_link_click(|_, _, _, _| {}),
+            context: render_context(cx),
             timing: Timing::default(),
             scroll: ScrollHandle::new(),
             autoscroll: true,
@@ -260,6 +321,7 @@ impl LiveEditor {
             find: None,
             menu_actions: Rc::default(),
             caret: None,
+            hover: None,
         }
     }
 
@@ -425,15 +487,13 @@ impl LiveEditor {
     /// Draw this note's local images: paths resolve from note `id`'s folder in
     /// the vault at `root`, and never outside it.
     pub fn set_note(&mut self, root: std::path::PathBuf, id: String, cx: &mut Context<Self>) {
-        self.context = RenderContext::from_app(cx)
-            .on_link_click(|_, _, _, _| {})
-            .with_image_source(move |uri| {
-                let path = katib_core::paths::relative_path(&id, uri.as_ref()).map_or_else(
-                    || root.join(".katib/outside-the-vault"),
-                    |rel| root.join(rel),
-                );
-                path.into()
-            });
+        self.context = render_context(cx).with_image_source(move |uri| {
+            let path = katib_core::paths::relative_path(&id, uri.as_ref()).map_or_else(
+                || root.join(".katib/outside-the-vault"),
+                |rel| root.join(rel),
+            );
+            path.into()
+        });
         cx.notify();
     }
 
@@ -485,6 +545,7 @@ impl LiveEditor {
         }
         self.goal_x = None;
         self.autoscroll = true;
+        self.hover = None;
         window.notify_text_input_changed(&self.focus);
         self.update_completion();
         cx.emit(EditorEvent::Changed);
@@ -802,7 +863,11 @@ impl LiveEditor {
         for leaf in &self.projection.leaves {
             let ranges = out.entry(leaf.key).or_default();
             for issue in &self.projection.issues {
-                let color = theme.danger.opacity(if issue.error { 0.25 } else { 0.12 });
+                let color = if issue.error {
+                    theme.danger.opacity(0.25)
+                } else {
+                    theme.warning.opacity(0.2)
+                };
                 ranges.extend(
                     leaf.leaf_ranges(&issue.range)
                         .into_iter()
@@ -868,6 +933,8 @@ impl LiveEditor {
             window,
             cx,
         );
+        // The caret did not move, and may be off screen (at 0 before any click): keep the view.
+        self.autoscroll = false;
         self.doc.seal();
     }
 
@@ -923,6 +990,48 @@ impl LiveEditor {
         {
             self.moved(offset, true, window, cx);
         }
+        let message = self.issue_at(e.position);
+        if message.as_ref() != self.hover.as_ref().map(|(m, _)| m) {
+            self.hover = message.map(|m| (m, e.position));
+            cx.notify();
+        }
+    }
+
+    /// The message of the q2 issue drawn under window point `p`.
+    fn issue_at(&self, p: Point<Pixels>) -> Option<String> {
+        let (key, geo) = self
+            .geometry
+            .iter()
+            .find(|(_, g)| g.bounds().contains(&p))?;
+        let at = self
+            .projection
+            .leaf(*key)?
+            .to_source(geo.index_for_position(p));
+        let issue = self
+            .projection
+            .issues
+            .iter()
+            .find(|i| i.range.contains(&at))?;
+        Some(issue.message.clone())
+    }
+
+    fn issue_popover(&self, cx: &App) -> Option<AnyElement> {
+        let (message, at) = self.hover.as_ref()?;
+        let theme = cx.theme();
+        let tip = div()
+            .max_w(px(360.))
+            .px_2()
+            .py_1()
+            .text_sm()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .shadow_md()
+            .child(Label::new(message.clone()));
+        let tip = anchored().position(point(at.x, at.y + px(16.))).child(tip);
+        Some(deferred(tip).with_priority(1).into_any_element())
     }
 }
 
@@ -978,6 +1087,7 @@ impl Render for LiveEditor {
             .collect();
         let decorations = self.decorations(cx);
         let menu = self.completion_menu(cx);
+        let issue = self.issue_popover(cx);
         let find_bar = self.find_bar(cx);
         let (focus, actions) = (self.focus.clone(), self.menu_actions.clone());
         let has_selection = !self.doc.selection().is_empty();
@@ -1161,6 +1271,11 @@ impl Render for LiveEditor {
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered && this.hover.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.selecting = false),
@@ -1180,6 +1295,7 @@ impl Render for LiveEditor {
                             .into_any_element(),
                     })
                     .children(menu)
+                    .children(issue)
                     // A right-click keeps the selection: only the left button moves the caret.
                     .context_menu(move |menu, _, _| {
                         let menu = menu
@@ -1431,3 +1547,6 @@ impl EntityInputHandler for LiveEditor {
         self.source_at(p).map(|o| self.doc.to_utf16(o))
     }
 }
+
+#[cfg(test)]
+mod tests;

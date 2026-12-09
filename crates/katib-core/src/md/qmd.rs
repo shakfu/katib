@@ -37,6 +37,15 @@ thread_local! {
 pub(super) fn parse(source: &str) -> Parsed {
     let top = super::parse(source);
     let mut out = Parsed::default();
+    commonmark_only(source, &top, &mut out.issues);
+    for range in super::link_definitions(source) {
+        let end = range.start + source[range.clone()].trim_end().len();
+        out.issues.push(Issue {
+            range: range.start..end,
+            error: false,
+            message: "q2 does not read link definitions: it shows this as text (Q-2-45)".into(),
+        });
+    }
     STATE.with_borrow_mut(|state| {
         if state.blocks.len() > CACHE_MAX {
             state.blocks.clear();
@@ -62,11 +71,42 @@ pub(super) fn parse(source: &str) -> Parsed {
                 .extend(parsed.nodes.iter().cloned().map(|n| n.shifted(by)));
             out.issues.extend(parsed.issues.iter().map(|i| Issue {
                 range: i.range.start + by..i.range.end + by,
-                error: i.error,
+                ..i.clone()
             }));
         }
     });
     out
+}
+
+/// Mark what CommonMark reads and q2 reads otherwise, with no diagnostic from q2: an
+/// underlined (setext) heading, and a reference link (its definition is marked in
+/// `parse`). Pandoc, which exports Docx and
+/// PDF, reads both as CommonMark does.
+fn commonmark_only(source: &str, nodes: &[Node], out: &mut Vec<Issue>) {
+    for node in nodes {
+        let text = &source[node.range.clone()];
+        let message = match node.kind {
+            Kind::Heading(_) if !text.trim_start().starts_with('#') => {
+                Some("q2 reads this as a paragraph: it reads only # headings")
+            }
+            // `[a](b)` ends with `)`, an autolink with `>`; `[a][b]`, `[a][]` and `[a]` with `]`.
+            Kind::Link { .. } | Kind::Image { .. } if text.ends_with(']') => {
+                Some("q2 does not read reference links; write [text](url) (Q-2-45)")
+            }
+            _ => None,
+        };
+        // pulldown-cmark leaves a collapsed link's `[]` out of its range.
+        let collapsed = source[node.range.end..].starts_with("[]") && message.is_some();
+        let end = node.range.end + if collapsed { 2 } else { 0 };
+        match message {
+            Some(message) => out.push(Issue {
+                range: node.range.start..end,
+                error: false,
+                message: message.into(),
+            }),
+            None => commonmark_only(source, &node.children, out),
+        }
+    }
 }
 
 enum Piece<'a> {
@@ -135,24 +175,42 @@ fn convert(text: &str, parser: &mut MarkdownParser) -> Parsed {
         nodes: super::parse(text),
         issues,
     };
-    let Ok((doc, _, diagnostics)) = read(&lined) else {
-        // An error unless export, which escapes lone quotes, renders it.
-        let repaired = crate::export::q2_escape_quotes(&lined).is_some_and(|t| read(&t).is_ok());
-        let range = trim_end(text, 0..text.len());
-        let issue = (!repaired && !range.is_empty()).then_some(Issue { range, error: true });
-        return fallback(issue.into_iter().collect());
+    let message = |d: &DiagnosticMessage| match &d.code {
+        Some(code) => format!("{} ({code})", d.title),
+        None => d.title.clone(),
     };
+    let diagnostics = match read(&lined) {
+        Ok((doc, _, diagnostics)) => (doc, diagnostics),
+        Err(diagnostics) => {
+            // An error unless export, which escapes lone quotes, renders it.
+            let repaired =
+                crate::export::q2_escape_quotes(&lined).is_some_and(|t| read(&t).is_ok());
+            let range = trim_end(text, 0..text.len());
+            let issue = (!repaired && !range.is_empty()).then(|| Issue {
+                range,
+                error: true,
+                message: format!(
+                    "q2 cannot read this block: {}",
+                    diagnostics.first().map(message).unwrap_or_default()
+                ),
+            });
+            return fallback(issue.into_iter().collect());
+        }
+    };
+    let (doc, diagnostics) = diagnostics;
     let marked = |d: &&DiagnosticMessage| !d.code.as_deref().is_some_and(|c| UNMARKED.contains(&c));
     let issues: Vec<Issue> = diagnostics
         .iter()
         .filter(|d| d.kind == DiagnosticKind::Warning)
         .filter(marked)
-        .filter_map(|d| range(d.location.as_ref()?))
-        .map(|r| trim_end(text, r.start.min(text.len())..r.end.min(text.len())))
-        .filter(|r| !r.is_empty())
-        .map(|range| Issue {
-            range,
-            error: false,
+        .filter_map(|d| {
+            let r = range(d.location.as_ref()?)?;
+            let range = trim_end(text, r.start.min(text.len())..r.end.min(text.len()));
+            (!range.is_empty()).then(|| Issue {
+                range,
+                error: false,
+                message: message(d),
+            })
         })
         .collect();
     let mut cx = Cx {
@@ -377,6 +435,29 @@ impl Cx<'_> {
             {
                 return self.transparent(&s.content, at, out);
             }
+            Inline::Span(s) => match s.attr.1.iter().map(String::as_str).find_map(span_kind) {
+                Some(Kind::Raw) => Node::new(Kind::Raw, at),
+                Some(kind) => wrap(kind, self, &s.content)?,
+                None => wrap(Kind::Span, self, &s.content)?,
+            },
+            Inline::Underline(u) => wrap(Kind::Underline, self, &u.content)?,
+            Inline::SmallCaps(s) => wrap(Kind::Span, self, &s.content)?,
+            // Replaced when q2 renders: drawn as the code it is.
+            Inline::Shortcode(_) => Node::new(Kind::Code(source.to_owned()), at),
+            // A citation or cross-reference, drawn as written and styled as a link.
+            Inline::Cite(c) => Node {
+                children: vec![Node::new(Kind::Text(source.to_owned()), at.clone())],
+                ..Node::new(
+                    Kind::Link {
+                        url: c
+                            .citations
+                            .first()
+                            .map(|c| format!("#{}", c.id))
+                            .unwrap_or_default(),
+                    },
+                    at,
+                )
+            },
             Inline::Emph(e) => wrap(Kind::Emphasis, self, &e.content)?,
             Inline::Strong(e) => wrap(Kind::Strong, self, &e.content)?,
             Inline::Strikeout(e) => wrap(Kind::Strikethrough, self, &e.content)?,
@@ -421,6 +502,17 @@ impl Cx<'_> {
             push_text(out, &self.text[pos..at.end], pos..at.end);
         }
         Some(())
+    }
+}
+
+/// How a span of `class` draws, if the class says; `Raw` keeps its source.
+fn span_kind(class: &str) -> Option<Kind> {
+    match class {
+        "mark" | "quarto-highlight" => Some(Kind::Highlight),
+        "quarto-insert" => Some(Kind::Underline),
+        "quarto-delete" => Some(Kind::Strikethrough),
+        "quarto-edit-comment" | "quarto-note-reference" => Some(Kind::Raw),
+        _ => None,
     }
 }
 
@@ -572,18 +664,50 @@ mod tests {
             ]
         );
         assert_eq!(issues(&p), [(0..8, true)]);
+        assert_eq!(
+            p.issues[0].message,
+            "q2 cannot read this block: Unclosed Strong Star Emphasis (Q-2-13)"
+        );
     }
 
     #[test]
     fn q2_readings_where_commonmark_differs() {
-        // A setext underline is not a heading.
-        let p = parse_qmd("Title\n=====\n");
-        assert_eq!(kinds(&p), ["Paragraph 0..11"]);
-        assert!(p.issues.is_empty());
+        // A setext underline is not a heading; CommonMark's heading is marked.
+        for text in ["Title\n=====\n", "Title\n-----\n", "> Title\n> =====\n"] {
+            let p = parse_qmd(text);
+            assert!(
+                !p.nodes.iter().any(|n| matches!(n.kind, Kind::Heading(_))),
+                "{text:?}"
+            );
+            assert_eq!(p.issues.len(), 1, "{text:?}");
+            assert!(p.issues[0].message.contains("# headings"));
+        }
+        assert!(parse_qmd("# Title\n").issues.is_empty());
+        // So is a reference link, in each form, and its definition, here in a quote;
+        // not an inline link or autolink.
+        let text =
+            "[a][r], [r][], [r], ![i][r], [c](u) <https://x.org>\n\n> [r]: https://r.org \"T\"\n";
+        let p = parse_qmd(text);
+        let marked: Vec<_> = p.issues.iter().map(|i| &text[i.range.clone()]).collect();
+        assert_eq!(
+            marked,
+            [
+                "[a][r]",
+                "[r][]",
+                "[r]",
+                "![i][r]",
+                "[r]: https://r.org \"T\""
+            ]
+        );
+        assert!(p.issues[4].message.contains("link definitions"));
         // Definition lists are not read: a warning where the definition is.
         let p = parse_qmd("Term\n: definition\n");
         assert_eq!(kinds(&p), ["Paragraph 0..4", "Paragraph 5..17"]);
         assert_eq!(issues(&p), [(5..17, false)]);
+        assert_eq!(
+            p.issues[0].message,
+            "Pandoc definition lists are not supported (Q-2-54)"
+        );
         // Indented code is an error; CommonMark's reading is shown.
         let p = parse_qmd("    code\n");
         assert!(matches!(p.nodes[0].kind, Kind::CodeBlock { .. }));
@@ -636,6 +760,43 @@ mod tests {
             .map(|n| &text[n.range.clone()])
             .collect();
         assert_eq!(words, ["done ", "*now*"]);
+    }
+
+    #[test]
+    fn q2_inline_syntax_reads_as_styled_text() {
+        let text = "[u]{.underline} [m]{.mark} [s]{.smallcaps} [c]{.red} {{< meta t >}} @fig-a [--d] [>>c]\n";
+        let p = parse_qmd(text);
+        let shown: Vec<_> = p.nodes[0]
+            .children
+            .iter()
+            .filter(|n| n.kind != Kind::Text(" ".into()))
+            .map(|n| {
+                (
+                    format!("{:?}", n.kind),
+                    n.plain_text(),
+                    &text[n.range.clone()],
+                )
+            })
+            .collect();
+        let expected = [
+            ("Underline", "u", "[u]{.underline}"),
+            ("Highlight", "m", "[m]{.mark}"),
+            ("Span", "s", "[s]{.smallcaps}"),
+            ("Span", "c", "[c]{.red}"),
+            (
+                "Code(\"{{< meta t >}}\")",
+                "{{< meta t >}}",
+                "{{< meta t >}}",
+            ),
+            ("Link { url: \"#fig-a\" }", "@fig-a", "@fig-a"),
+            ("Strikethrough", "d", "[--d]"),
+            ("Raw", "", "[>>c]"),
+        ];
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(k, t, s)| (k.to_string(), t.to_string(), *s))
+            .collect();
+        assert_eq!(shown, expected);
     }
 
     #[test]

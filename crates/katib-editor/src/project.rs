@@ -12,13 +12,16 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use gpui_kit::SharedString;
 use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, ImageNode, InlineNode, LinkMark, Paragraph, Table, TextMark,
 };
+use gpui_kit::{SharedString, hsla};
 use katib_core::LinkKind;
 use katib_core::compute::{self, Cell, Output, Record};
 use katib_core::md::{self, Align, Kind, Node};
+
+/// Quarto's callout types: a fenced div of class `callout-<type>` draws as a box.
+pub const CALLOUTS: [&str; 5] = ["note", "tip", "warning", "important", "caution"];
 
 /// Where one keyed leaf's bytes come from in the source.
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +225,14 @@ pub fn reproject(
     out
 }
 
+/// The callout class among a div's `classes`, if it has one.
+fn callout(classes: &[String]) -> Option<&str> {
+    classes.iter().map(String::as_str).find(|c| {
+        c.strip_prefix("callout-")
+            .is_some_and(|k| CALLOUTS.contains(&k))
+    })
+}
+
 /// Cut `text` into line-aligned segments: one per run of top-level nodes that
 /// share lines, and one per line no node covers.
 fn segments<'a>(text: &str, nodes: &'a [Node]) -> Vec<(Range<usize>, Vec<&'a Node>)> {
@@ -413,7 +424,38 @@ impl Cx<'_> {
                 children: self.paragraph(node),
                 span: None,
             },
-            // A callout or other fenced div: set off as a quote is.
+            // A callout's own title is its first heading, which replaces the type's name
+            // and draws as that name does.
+            Kind::Div { classes } if let Some(class) = callout(classes) => {
+                let mut children = blocks(self)?;
+                let titled = matches!(children.first(), Some(BlockNode::Heading { .. }));
+                if titled
+                    && let BlockNode::Heading {
+                        children: title, ..
+                    } = children.remove(0)
+                {
+                    let name = format!("{class}-title").into();
+                    let title = vec![BlockNode::Paragraph(title)];
+                    children.insert(
+                        0,
+                        BlockNode::Surface {
+                            name,
+                            children: title,
+                            span: None,
+                        },
+                    );
+                }
+                BlockNode::Surface {
+                    name: if titled {
+                        format!("{class}-titled").into()
+                    } else {
+                        class.into()
+                    },
+                    children,
+                    span: None,
+                }
+            }
+            // Another fenced div: set off as a quote is.
             Kind::Blockquote | Kind::Div { .. } => BlockNode::Blockquote {
                 children: blocks(self)?,
                 span: None,
@@ -615,6 +657,14 @@ impl Cx<'_> {
             Kind::Strikethrough => {
                 self.children(&node.children, &mark.clone().strikethrough(), out)
             }
+            Kind::Underline => self.children(&node.children, &mark.clone().underline(), out),
+            // Translucent green, which reads on light and dark themes; yellow would
+            // match the amber of a warning mark.
+            Kind::Highlight => {
+                let mark = mark.clone().highlight(hsla(100. / 360., 0.7, 0.5, 0.3));
+                self.children(&node.children, &mark, out)
+            }
+            Kind::Span => self.children(&node.children, mark, out),
             Kind::Link { url } => {
                 let link = mark.clone().link(LinkMark {
                     url: url.clone().into(),
