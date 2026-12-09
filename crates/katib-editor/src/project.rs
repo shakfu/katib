@@ -80,6 +80,8 @@ pub struct Projection {
     pub outputs: Vec<u64>,
     /// How many code blocks `reproject` carried over from the previous projection.
     pub reused: usize,
+    /// What q2 rejects or warns about, outside the caret's segment.
+    pub issues: Vec<md::Issue>,
 }
 
 /// Code blocks by language and code.
@@ -135,12 +137,18 @@ pub fn reproject(
             _ => None,
         })
         .collect();
-    let root = md::parse(text);
+    let md::Parsed {
+        nodes: root,
+        mut issues,
+    } = md::parse_qmd(text);
     let cells = compute::cells(text, &root);
     let mut out = Projection::default();
     let mut keys = 0u64;
     for (source, nodes) in segments(text, &root) {
         let active = holds(&source, head);
+        if active {
+            issues.retain(|i| i.range.end < source.start || source.end < i.range.start);
+        }
         let first_leaf = out.leaves.len();
         let front_matter = matches!(
             nodes.as_slice(),
@@ -210,6 +218,7 @@ pub fn reproject(
             raw,
         });
     }
+    out.issues = issues;
     out
 }
 
@@ -404,7 +413,8 @@ impl Cx<'_> {
                 children: self.paragraph(node),
                 span: None,
             },
-            Kind::Blockquote => BlockNode::Blockquote {
+            // A callout or other fenced div: set off as a quote is.
+            Kind::Blockquote | Kind::Div { .. } => BlockNode::Blockquote {
                 children: blocks(self)?,
                 span: None,
             },
@@ -873,10 +883,20 @@ mod tests {
 
     #[test]
     fn unsupported_blocks_stay_raw() {
-        let text = "x\n\n<div>\nhi\n</div>";
+        let text = "x\n\n```{=html}\n<div>\n```";
         let p = project(text, Some(0));
         assert!(p.segments.last().unwrap().raw);
         assert_eq!(p.segments.last().unwrap().blocks.len(), 3);
+    }
+
+    #[test]
+    fn html_tag_lines_stay_raw_and_the_text_between_is_formatted() {
+        // q2 reads a tag on its own line as a raw block, and the text between as a paragraph.
+        let text = "x\n\n<div>\nhi\n</div>";
+        let p = project(text, Some(0));
+        let raw: Vec<_> = p.segments[2..].iter().map(|s| s.raw).collect();
+        assert_eq!(raw, [true, false, true]);
+        assert!(p.issues.is_empty());
     }
 
     #[test]

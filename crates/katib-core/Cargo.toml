@@ -16,3 +16,9 @@ url = "2"
 # In-process HTML and Reveal.js export (docs/dev/q2-integration.md, q2-core variant).
 quarto-core.workspace = true
 quarto-system-runtime.workspace = true
+# Live mode's parser (md/qmd.rs).
+pampa.workspace = true
+tree-sitter-qmd.workspace = true
+tree-sitter.workspace = true
+quarto-source-map.workspace = true
+quarto-error-reporting.workspace = true

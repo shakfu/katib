@@ -1,7 +1,11 @@
-//! A markdown tree with source byte ranges, built from pulldown-cmark events.
+//! A markdown tree with source byte ranges, read by pulldown-cmark (`parse`) or, block
+//! by block, by q2's parser (`parse_qmd`, for live mode). Link maintenance uses `parse`:
+//! q2 does not read reference links, which a move must still rewrite.
 //!
 //! pulldown-cmark over markdown-rs: 0.20 ms against 6.90 ms on a 32 KiB note,
 //! and the editor re-parses on every keystroke (docs/dev/editor-spike.md).
+
+mod qmd;
 
 use std::ops::Range;
 
@@ -42,6 +46,10 @@ pub enum Kind {
     TableRow,
     /// Holds inlines, as a paragraph does.
     TableCell,
+    /// A fenced div (`::: {.callout-note}`), holding blocks.
+    Div {
+        classes: Vec<String>,
+    },
     /// A block with no variant here: HTML, footnote definitions.
     Other,
     /// Adjacent text and soft breaks, merged; the value has escapes resolved.
@@ -97,6 +105,28 @@ impl Node {
         }
     }
 
+    /// This node with its ranges moved `by` bytes later.
+    fn shifted(mut self, by: usize) -> Self {
+        self.range = self.range.start + by..self.range.end + by;
+        self.children = self.children.into_iter().map(|c| c.shifted(by)).collect();
+        self
+    }
+
+    /// This node with no range past `len`.
+    fn clamped(mut self, len: usize) -> Self {
+        self.range = self.range.start.min(len)..self.range.end.min(len);
+        self.children = self.children.into_iter().map(|c| c.clamped(len)).collect();
+        self
+    }
+
+    /// This node with trailing whitespace out of its range, if it is a block.
+    fn trimmed(mut self, source: &str) -> Self {
+        if !self.kind.is_inline() {
+            self.range = trim_end(source, self.range);
+        }
+        self
+    }
+
     /// The text a reader sees, without markup.
     pub fn plain_text(&self) -> String {
         match &self.kind {
@@ -105,6 +135,25 @@ impl Node {
             _ => self.children.iter().map(Node::plain_text).collect(),
         }
     }
+}
+
+/// A note as q2 reads it, and where q2 objects.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub nodes: Vec<Node>,
+    pub issues: Vec<Issue>,
+}
+
+/// Source bytes q2 rejects (`error`: a q2 render of the note fails) or warns about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    pub range: Range<usize>,
+    pub error: bool,
+}
+
+/// Parse `source` into its top-level blocks, as q2 reads it (`qmd`).
+pub fn parse_qmd(source: &str) -> Parsed {
+    qmd::parse(source)
 }
 
 /// Parse `source` into its top-level blocks. GFM tables, strikethrough, task

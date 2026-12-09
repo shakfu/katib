@@ -34,6 +34,12 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # crates.io; pinned to a commit, bumped by hand.
 quarto-core = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
 quarto-system-runtime = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
+pampa = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
+tree-sitter-qmd = { git = "https://github.com/quarto-dev/q2", rev = "febe348083c9128c5a9490d0f4bd37a54bcc447f" }
+tree-sitter = "0.26"
+# The versions pampa uses, for the source locations and diagnostics it returns.
+quarto-source-map = "0.3.1"
+quarto-error-reporting = "0.4.1"
 
 # Dependencies are optimized in dev builds: unoptimized GPUI and parsers miss the frame budget.
 # Workspace crates stay at opt-level 0, so they keep fast rebuilds and full debug info.

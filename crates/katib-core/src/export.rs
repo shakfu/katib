@@ -201,7 +201,6 @@ pub fn stage_into(
     id: &str,
     out: &Path,
 ) -> Result<Staged, ExportError> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let entry = vault.entry(id)?;
     let io = |p: &Path| {
         let p = p.to_owned();
@@ -210,33 +209,11 @@ pub fn stage_into(
     let text = fs::read_to_string(&entry.path).map_err(io(&entry.path))?;
     let home = std::env::home_dir().map(|h| h.to_string_lossy().replace('\\', "/"));
     let (text, mut files) = prepare(&text, id, vault, index, home.as_deref())?;
-    let katib = vault.katib_dir()?;
-    let defaults_path = katib.join(DEFAULTS);
-    let defaults = match fs::read_to_string(&defaults_path) {
-        Ok(yaml) => {
-            let (yaml, named) = expand_yaml(&yaml, id, vault, home.as_deref())
-                .map_err(|e| ExportError::Variable(format!(".katib/{DEFAULTS}: {e}")))?;
-            files.extend(named);
-            Some(yaml)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(ExportError::Io(defaults_path, e)),
-    };
-    let dir = loop {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        // Not under `.katib/`: Quarto ignores a project file in a hidden folder.
-        let dir = std::env::temp_dir().join(format!("katib-export-{}-{n}", std::process::id()));
-        // A new folder only, readable by us only: in a shared `/tmp` another
-        // user could have put a link at that name.
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        match builder.create(&dir) {
-            Ok(()) => break dir,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(ExportError::Io(dir, e)),
-        }
-    };
+    let defaults = read_defaults(vault, id, home.as_deref())?.map(|(yaml, named)| {
+        files.extend(named);
+        yaml
+    });
+    let dir = private_dir("export")?;
     let staged = Staged {
         input: dir.join(format!("{id}.qmd")),
         text,
@@ -262,11 +239,48 @@ pub fn stage_into(
     Ok(staged)
 }
 
+/// `.katib/quarto.yml` with its variables expanded for note `id`, and the vault files it
+/// names; `None` if the vault has none.
+pub(crate) fn read_defaults(
+    vault: &Vault,
+    id: &str,
+    home: Option<&str>,
+) -> Result<Option<(String, Vec<String>)>, ExportError> {
+    let path = vault.katib_dir()?.join(DEFAULTS);
+    match fs::read_to_string(&path) {
+        Ok(yaml) => expand_yaml(&yaml, id, vault, home)
+            .map(Some)
+            .map_err(|e| ExportError::Variable(format!(".katib/{DEFAULTS}: {e}"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ExportError::Io(path, e)),
+    }
+}
+
+/// A new temporary folder, `katib-<what>-...`, readable by this user only.
+pub(crate) fn private_dir(what: &str) -> Result<PathBuf, ExportError> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        // Not under `.katib/`: Quarto ignores a project file in a hidden folder.
+        let dir = std::env::temp_dir().join(format!("katib-{what}-{}-{n}", std::process::id()));
+        // A new folder only: in a shared `/tmp` another user could have put a link
+        // at that name.
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(ExportError::Io(dir, e)),
+        }
+    }
+}
+
 /// `text` (note `id`) as Quarto should read it, and the vault files that its
 /// links or front matter name. Links to notes, folders and missing targets
 /// become their label; a wiki link to a heading here becomes a `#slug` link.
 /// In front matter, `${VAULT}` and `${HOME}` are expanded (see `expand`).
-fn prepare(
+pub(crate) fn prepare(
     text: &str,
     id: &str,
     vault: &Vault,
@@ -475,20 +489,112 @@ pub fn save(staged: &Staged, format: Format, bytes: &[u8]) -> Result<PathBuf, Ex
 /// Reveal.js, with no Lua filters (a crash in one would end the editor) and no
 /// `project:` key in the vault's defaults, which are merged into the staged project.
 pub fn in_process(staged: &Staged, format: Format) -> bool {
-    let front = match md::parse(&staged.text).first() {
+    let defaults = staged.defaults.as_deref().unwrap_or("");
+    format.embeds() && q2_may_render(&staged.text, defaults)
+}
+
+/// Whether q2 may render `text` in this process with vault `defaults`: no Lua filters,
+/// whose crash would end the editor, and no `project:` key, since the defaults are
+/// merged into the project file.
+pub(crate) fn q2_may_render(text: &str, defaults: &str) -> bool {
+    let front = match md::parse(text).first() {
         Some(md::Node {
             kind: md::Kind::FrontMatter,
             range,
             ..
-        }) => &staged.text[range.clone()],
+        }) => &text[range.clone()],
         _ => "",
     };
-    let defaults = staged.defaults.as_deref().unwrap_or("");
     let filters = |yaml: &str| yaml.lines().any(|l| l.trim_start().starts_with("filters:"));
-    format.embeds()
-        && !filters(front)
-        && !filters(defaults)
-        && !defaults.lines().any(|l| l.starts_with("project:"))
+    !filters(front) && !filters(defaults) && !defaults.lines().any(|l| l.starts_with("project:"))
+}
+
+/// Render `input` to `format` with q2 into `out`, running no code. Linked files are
+/// copied there too. Returns the output file.
+pub(crate) fn q2_render(input: &Path, format: Format, out: &Path) -> Result<PathBuf, ExportError> {
+    let first = q2_render_once(input, format, out);
+    let Err(e) = first else { return first };
+    // Retry once with the quotes q2's parser rejects escaped; else report the first error.
+    let io = |e| ExportError::Io(input.to_owned(), e);
+    let Some(fixed) = q2_escape_quotes(&fs::read_to_string(input).map_err(io)?) else {
+        return Err(e);
+    };
+    fs::write(input, fixed).map_err(io)?;
+    q2_render_once(input, format, out)
+}
+
+fn q2_render_once(input: &Path, format: Format, out: &Path) -> Result<PathBuf, ExportError> {
+    use quarto_core::{project::ProjectContext, render_to_file};
+    use quarto_system_runtime::{NativeRuntime, SystemRuntime};
+
+    let failed = |e: quarto_core::QuartoError| ExportError::Q2(e.to_string());
+    let runtime: std::sync::Arc<dyn SystemRuntime> = std::sync::Arc::new(NativeRuntime::new());
+    // Discovered with the output folder, so linked files are copied there.
+    let context =
+        ProjectContext::discover_with_output_dir(input, runtime.as_ref(), None, Some(out))
+            .map_err(failed)?;
+    let options = render_to_file::RenderToFileOptions {
+        quiet: true,
+        execution_policy: quarto_core::engine::ExecutionPolicy::None,
+        ..Default::default()
+    };
+    render_to_file::render_document_to_file(
+        input,
+        format.to(),
+        &options,
+        Some(&context),
+        runtime,
+        None,
+        None,
+        Some(format.to()),
+    )
+    .map(|r| r.output_path)
+    .map_err(failed)
+}
+
+/// `text` with each `"` that q2's parser rejects escaped as `\"`, or `None` if it rejects
+/// none. Pandoc reads a lone `"` as a literal one, q2 as an unclosed quote (Q-2-11 in
+/// prose, a bare parse error in a table cell); an inch mark (`5"`) is the usual case.
+pub(crate) fn q2_escape_quotes(text: &str) -> Option<String> {
+    let mut text = text.to_owned();
+    let mut changed = false;
+    // Each round fixes what the parser reports; a fix can expose a later error.
+    for _ in 0..16 {
+        let Err(diagnostics) =
+            pampa::readers::qmd::read(text.as_bytes(), false, "", &mut std::io::sink(), true, None)
+        else {
+            break;
+        };
+        let bytes = text.as_bytes();
+        let is_quote = |o: usize| bytes.get(o) == Some(&b'"') && (o == 0 || bytes[o - 1] != b'\\');
+        // The quote is at a detail's location (Q-2-11's opening quote), or just before
+        // the error's own location.
+        let mut quotes: Vec<usize> = diagnostics
+            .iter()
+            .flat_map(|d| {
+                let main = d
+                    .location
+                    .as_ref()
+                    .and_then(|l| l.start_offset().checked_sub(1));
+                let details = d
+                    .details
+                    .iter()
+                    .filter_map(|x| Some(x.location.as_ref()?.start_offset()));
+                main.into_iter().chain(details)
+            })
+            .filter(|&o| is_quote(o))
+            .collect();
+        if quotes.is_empty() {
+            break;
+        }
+        quotes.sort_unstable();
+        quotes.dedup();
+        for o in quotes.into_iter().rev() {
+            text.insert(o, '\\');
+        }
+        changed = true;
+    }
+    changed.then_some(text)
 }
 
 /// Render a plain export of `staged` with q2's `quarto-core`, in this process, into
@@ -499,9 +605,6 @@ pub fn render_in_process(
     format: Format,
     cancel: &AtomicBool,
 ) -> Result<PathBuf, ExportError> {
-    use quarto_core::{project::ProjectContext, render_to_file};
-    use quarto_system_runtime::{NativeRuntime, SystemRuntime};
-
     staged.write_inputs(false)?;
     let project = staged.dir.join("_quarto.yml");
     let io = |p: &Path| {
@@ -522,32 +625,11 @@ pub fn render_in_process(
         _ => {}
     }
     fs::create_dir_all(&out).map_err(io(&out))?;
-    let failed = |e: quarto_core::QuartoError| ExportError::Q2(e.to_string());
-    let runtime: std::sync::Arc<dyn SystemRuntime> = std::sync::Arc::new(NativeRuntime::new());
-    // Discovered with the output folder, so linked files are copied there.
-    let context =
-        ProjectContext::discover_with_output_dir(&staged.input, runtime.as_ref(), None, Some(&out))
-            .map_err(failed)?;
-    let options = render_to_file::RenderToFileOptions {
-        quiet: true,
-        execution_policy: quarto_core::engine::ExecutionPolicy::None,
-        ..Default::default()
-    };
-    let result = render_to_file::render_document_to_file(
-        &staged.input,
-        format.to(),
-        &options,
-        Some(&context),
-        runtime,
-        None,
-        None,
-        Some(format.to()),
-    )
-    .map_err(failed)?;
+    let output = q2_render(&staged.input, format, &out)?;
     if cancel.load(Ordering::Relaxed) {
         return Err(ExportError::Cancelled);
     }
-    Ok(result.output_path)
+    Ok(output)
 }
 
 impl Staged {
@@ -652,7 +734,7 @@ fn plain(text: &str) -> String {
 }
 
 /// YAML without the keys that start an engine: `engine`, `jupyter`, `knitr`.
-fn without_engines(yaml: &str) -> String {
+pub(crate) fn without_engines(yaml: &str) -> String {
     let mut text = format!("---\n{yaml}\n---\n");
     for key in ["engine", "jupyter", "knitr"] {
         text = front::set(&text, key, None);
@@ -1282,12 +1364,33 @@ mod tests {
 
     #[test]
     fn q2_in_process_refuses_what_its_parser_rejects() {
-        let (_d, vault, index) = setup("export-in-process-error", &[("n.md", "A 5\" panel.\n")]);
+        let (_d, vault, index) = setup("export-in-process-error", &[("n.md", "A **bold\n")]);
         let staged = stage(&vault, &index, "n").unwrap();
         let no = AtomicBool::new(false);
         assert!(matches!(
             render_in_process(&staged, Format::Html, &no),
             Err(ExportError::Q2(_))
         ));
+    }
+
+    #[test]
+    fn q2_renders_inch_marks_that_its_parser_rejects() {
+        let text = "A 5\" panel, \"quoted\".\n\n| Item | Cost |\n|---|---|\n| 7\" screen | 9 |\n";
+        let fixed = q2_escape_quotes(text).unwrap();
+        assert_eq!(
+            fixed,
+            "A 5\\\" panel, \"quoted\".\n\n| Item | Cost |\n|---|---|\n| 7\\\" screen | 9 |\n"
+        );
+        assert_eq!(q2_escape_quotes(&fixed), None);
+        assert_eq!(q2_escape_quotes("A **bold\n"), None);
+
+        let (_d, vault, index) = setup("export-in-process-inch", &[("n.md", text)]);
+        let staged = stage(&vault, &index, "n").unwrap();
+        let no = AtomicBool::new(false);
+        let html =
+            fs::read_to_string(render_in_process(&staged, Format::Html, &no).unwrap()).unwrap();
+        for part in ["5&quot; panel", "\u{201c}quoted\u{201d}", "7&quot; screen"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
     }
 }

@@ -801,6 +801,14 @@ impl LiveEditor {
         let theme = cx.theme();
         for leaf in &self.projection.leaves {
             let ranges = out.entry(leaf.key).or_default();
+            for issue in &self.projection.issues {
+                let color = theme.danger.opacity(if issue.error { 0.25 } else { 0.12 });
+                ranges.extend(
+                    leaf.leaf_ranges(&issue.range)
+                        .into_iter()
+                        .map(|r| (r, color)),
+                );
+            }
             if !sel.is_empty() {
                 ranges.extend(
                     leaf.leaf_ranges(&sel)
