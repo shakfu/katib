@@ -6,6 +6,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Themes and dark mode.** Settings > Appearance chooses Light, Dark or Follow the system, and a theme for each. Three themes ship: Paper (light), Ink and Slate (dark). More theme sets are JSON files in gpui-kit's format in `themes/` in katib's config folder; katib reloads them on change. The choice is per machine, in `appearance.json` there, not in the vault: two machines with different displays may want different modes.
+
 - **Show vault folder.** A sidebar button opens the vault's root folder in Finder, or the file manager off macOS.
 
 - **Code cells.** A vault that names a compute service, `[compute] url = "..."` in `.katib/config.toml`, runs a note's Python and R cells there and shows their outputs in live mode. Neither Quarto, Python nor R is needed on the machine. A cell is a `{python}` or `{r}` fence; `{.python}`, `{{python}}` and plain fences show code and never run. Live mode and export honour Quarto's `include`, `echo`, `output` and `eval` options, from `#|` lines or front matter `execute:`. `echo: false` code shows until the cell has output. A cell's `#|` lines show only under the caret. Every cell that runs is sent on open and on save; the service holds the boundary, and `compute-stub/` (`make stub`) refuses code outside its catalog. Outputs are cached per note in `.katib/cache/compute/`, so a note opens with its last results. The token goes in `compute.key` in the machine's config folder. Design: [docs/dev/computations.md](docs/dev/computations.md).

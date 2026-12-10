@@ -1,8 +1,9 @@
-//! The settings dialog. Settings are the vault's `.katib/config.toml`, so they
-//! are committed and every clone of the vault shares them.
+//! The settings dialog. Most settings are the vault's `.katib/config.toml`, so they
+//! are committed and every clone of the vault shares them. Appearance and the agent
+//! are this machine's.
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, IconName, Sizable as _, ThemeMode, WindowExt as _,
     input::{Input, InputEvent, InputState},
     searchable_list::SearchableVec,
     select::{Select, SelectEvent, SelectState},
@@ -14,6 +15,7 @@ use katib_agent::machine;
 use katib_core::config::{Backend, Config, JOURNAL};
 
 use super::{Katib, sync::SyncState};
+use crate::appearance::{self, Appearance, Mode};
 
 type ModelSelect = SelectState<SearchableVec<SharedString>>;
 
@@ -73,9 +75,9 @@ impl Katib {
                         Some(_) => ModelField::Text,
                     };
                     content.child(
-                        div()
-                            .h(px(480.))
-                            .child(Settings::new("settings").pages(pages(&this, handle, model))),
+                        div().h(px(480.)).child(
+                            Settings::new("settings").pages(pages(&this, handle, model, cx)),
+                        ),
                     )
                 })
         });
@@ -304,7 +306,12 @@ fn set_models(
     });
 }
 
-fn pages(this: &Entity<Katib>, handle: AnyWindowHandle, model: ModelField) -> Vec<SettingPage> {
+fn pages(
+    this: &Entity<Katib>,
+    handle: AnyWindowHandle,
+    model: ModelField,
+    cx: &App,
+) -> Vec<SettingPage> {
     let read = |f: fn(&Katib) -> SharedString| {
         let this = this.clone();
         move |cx: &App| f(this.read(cx))
@@ -401,6 +408,7 @@ fn pages(this: &Entity<Katib>, handle: AnyWindowHandle, model: ModelField) -> Ve
                 .item(error),
         );
 
+    let appearance = appearance_page(this, cx);
     let agent = agent_page(this, handle, model);
 
     let about = SettingPage::new("About")
@@ -418,11 +426,95 @@ fn pages(this: &Entity<Katib>, handle: AnyWindowHandle, model: ModelField) -> Ve
                     .child(format!("{} notes", k.notes.len()))
                     .child(div().text_color(cx.theme().muted_foreground).child(
                         "Sync, Attachments and Daily notes are kept in .katib/config.toml \
-                             and sync with the vault. Agent settings stay on this machine.",
+                             and sync with the vault. Appearance and Agent settings stay on \
+                             this machine.",
                     ))
             }
         })));
-    vec![sync, attachments, daily, agent, about]
+    vec![sync, attachments, daily, appearance, agent, about]
+}
+
+/// Light, dark or the system's appearance, and a theme for each. This machine's, like the agent.
+/// The theme lists are read when Settings renders, so a theme added to the folder appears.
+fn appearance_page(this: &Entity<Katib>, cx: &App) -> SettingPage {
+    // Each field sets one part of the choice and keeps the rest.
+    let set = |f: fn(&mut Appearance, SharedString)| {
+        let this = this.clone();
+        move |value: SharedString, cx: &mut App| {
+            let mut chosen = appearance::current(cx).clone();
+            f(&mut chosen, value);
+            let saved = appearance::set(chosen, cx);
+            this.update(cx, |k, cx| {
+                k.settings_error = saved.err().map(|e| format!("appearance.json: {e}"));
+                cx.notify();
+            });
+        }
+    };
+    let mode = SettingField::dropdown(
+        vec![
+            ("system".into(), "Follow the system".into()),
+            ("light".into(), "Light".into()),
+            ("dark".into(), "Dark".into()),
+        ],
+        |cx: &App| {
+            match appearance::current(cx).mode {
+                Mode::System => "system",
+                Mode::Light => "light",
+                Mode::Dark => "dark",
+            }
+            .into()
+        },
+        set(|a, value| {
+            a.mode = match value.as_ref() {
+                "light" => Mode::Light,
+                "dark" => Mode::Dark,
+                _ => Mode::System,
+            }
+        }),
+    )
+    .default_value("system");
+    let theme = |mode: ThemeMode, f: fn(&mut Appearance, SharedString)| {
+        let names = appearance::themes(mode, cx).0;
+        SettingField::dropdown(
+            names.into_iter().map(|n| (n.clone(), n)).collect(),
+            move |cx: &App| appearance::themes(mode, cx).1,
+            set(f),
+        )
+    };
+    let light = theme(ThemeMode::Light, |a, v| a.light = Some(v.into()));
+    let dark = theme(ThemeMode::Dark, |a, v| a.dark = Some(v.into()));
+    let folder = match machine::config_dir() {
+        Some(dir) => format!(
+            "Add theme sets as JSON files in {}.",
+            dir.join("themes").display()
+        ),
+        None => "This machine has no config folder for more themes.".into(),
+    };
+    let error = SettingItem::render({
+        let this = this.clone();
+        move |_, _, cx| {
+            let error = this.read(cx).settings_error.clone();
+            div()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .children(error)
+        }
+    });
+    SettingPage::new("Appearance")
+        .icon(IconName::Palette)
+        .resettable(false)
+        .group(
+            SettingGroup::new()
+                .title("Mode")
+                .item(SettingItem::new("Appearance", mode)),
+        )
+        .group(
+            SettingGroup::new()
+                .title("Themes")
+                .item(SettingItem::new("Light theme", light))
+                .item(SettingItem::new("Dark theme", dark).description(folder))
+                .item(error),
+        )
 }
 
 /// The built-in agent's provider and model. They are this machine's, in katib's config folder,

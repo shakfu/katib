@@ -52,7 +52,7 @@ Rule: do not re-implement Quarto in katib. Quarto renders; q2 (https://github.co
 
 ### Appearances
 
-- [ ] Add support for themesi
+- [x] Add support for themes
 - [ ] Add support for fonts
 
 ### Agent Subsystem
