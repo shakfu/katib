@@ -6,6 +6,14 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Live mode reads notes as q2 does.** Live mode parses each top-level block with q2's parser (`pampa`), so it draws what Quarto 2 will render. Callouts draw as tinted, titled boxes; `appearance="minimal"` draws a border only. Attribute spans show their text, styled for `.underline`, `.mark` and the edit marks (`[++ ]`, `[-- ]`, `[!! ]`). Shortcodes draw as code; citations and cross-references as links. Where q2 and CommonMark differ, live mode shows q2's reading: setext headings, reference links and definition lists read as paragraphs, and indented code and fence info words are errors. A block q2 rejects is drawn as CommonMark reads it, and marked. Link maintenance and the index still read CommonMark, since q2 reads no reference links. A keystroke costs 0.75 ms on a 7.6 KB note, against 0.3 ms before.
+
+- **q2 marks and fixes.** q2's errors (red) and warnings (amber) are marked where they point, except in the caret's block; hovering a mark shows q2's message. A mark with a mechanical rewrite offers it: a button in the message, `cmd-.` (`ctrl-.` off macOS) at the caret, and "Fix q2 Marks" in the right-click menu for the whole note, as one undo step. Setext headings become `#` headings, reference links inline links (unused definitions are then deleted), definition lists bullet lists, indented code a fence, and fence info words attributes.
+
+- **HTML and slides export with nothing installed.** "Export" to HTML or Slides (HTML) renders in-process with q2's engine (`quarto-core`), so neither Quarto nor q2 is needed: 8 ms for a 7.6 KB note once warm, against 1.39 s for `quarto render`. Over running a `q2` process (branch `q2-proc`): katib targets non-technical users, who should not have to install q2 (178 MB) or Quarto. The output is a folder, `<id>_html/` or `<id>_revealjs/`, since q2 cannot embed resources. q2 rejects a lone `"`, such as the inch mark in `5"`; katib escapes it and renders again. A note with `filters:`, vault defaults with a `project:` key, or any other q2 error renders with Quarto or the compute service, as before; a crash in a Lua filter cannot end the editor. Docx, PowerPoint and PDF still need Quarto. Design and measurements: [docs/dev/q2-integration.md](docs/dev/q2-integration.md).
+
+- **Preview in Browser.** `cmd-shift-r` renders the open note to HTML with its cached cell outputs, as export does, and opens it in the default browser. The page reloads after each save and each run of the note's cells. It is for what live mode cannot draw, such as a styled table or an interactive chart. Over a preview pane beside the note: live mode is katib's view of a note, and a WebView drew over katib's menus.
+
 - **Fonts.** Settings > Appearance > Fonts sets the note font and size (live mode; headings scale with the size) and the code font and size (code blocks and raw mode). Like themes, they are per machine, in `appearance.json`. The interface keeps the system font.
 
 - **Themes and dark mode.** Settings > Appearance chooses Light, Dark or Follow the system, and a theme for each. Three themes ship: Paper (light), Ink and Slate (dark). More theme sets are JSON files in gpui-kit's format in `themes/` in katib's config folder; katib reloads them on change. The choice is per machine, in `appearance.json` there, not in the vault: two machines with different displays may want different modes.
@@ -25,6 +33,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 - **Drag to move.** Drag a note or folder in the sidebar onto a folder, a note (its folder), or the empty space (the top of the shown tree). The move dialog opens with the destination filled in and lists the links it will update; Enter moves. Over moving on drop: a move rewrites links across the vault and has no undo, so a misdrop should cost one Escape.
 
 ### Changed
+
+- **q2 is linked in.** q2's crates are not on crates.io, so `quarto-core`, `pampa` and `tree-sitter-qmd` are git dependencies pinned to a q2 commit (`febe348`) and bumped by hand. Three workarounds come with them, rechecked on each bump: the `runtimelib` and `jupyter-protocol` patches, `jupyter-protocol` 2.0.0 held in the lockfile, and `vendor/quarto-system-runtime` with a wasm pin relaxed. The release binary grows from 43 MB to 150 MB (132 MB stripped), and a clean release build from 3.5 to 9 minutes. The state before the merge is branch `base`.
 
 - **gpui-kit 0.13.** Up from 0.11 (gpui-pre 0.3.16). Windows now open asynchronously, so a window that fails to open is logged, and katib quits only if no other window is open.
 

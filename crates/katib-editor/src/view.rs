@@ -245,6 +245,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("ctrl-shift-z", Redo, c),
+        KeyBinding::new("ctrl-.", FixAtCaret, c),
     ];
     cx.bind_keys(platform);
     cx.bind_keys([

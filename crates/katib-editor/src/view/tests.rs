@@ -10,6 +10,13 @@ use gpui_kit::{
 
 use super::LiveEditor;
 
+/// The modifier of the editor's shortcuts: cmd on macOS, ctrl elsewhere.
+const SECONDARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
 /// An editor on `text` in a 600x400 window, drawn once.
 fn open(cx: &mut TestAppContext, text: &str) -> (AnyWindowHandle, Entity<LiveEditor>) {
     let text = text.to_owned();
@@ -279,7 +286,7 @@ fn fixes_apply_at_the_caret_and_to_the_whole_note(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    cx.simulate_keystrokes(window, "cmd-.");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-."));
     let fixed = "See [a](https://r.org).\n\n[r]: https://r.org\n\nTitle\n---\n";
     assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), fixed);
     assert_eq!(editor.read_with(cx, |e, _| e.head()), at);
@@ -292,6 +299,6 @@ fn fixes_apply_at_the_caret_and_to_the_whole_note(cx: &mut TestAppContext) {
         "See [a](https://r.org).\n\n## Title\n"
     );
     // One undo step.
-    cx.simulate_keystrokes(window, "cmd-z");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-z"));
     assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), fixed);
 }
