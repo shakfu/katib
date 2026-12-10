@@ -58,8 +58,9 @@ Deferred (2026-12-08): no q2 crate integration until the crates katib needs are 
 
 ### Appearances
 
-- [ ] Add support for themesi
-- [ ] Add support for fonts
+- [x] Add support for themes
+- [x] Add support for fonts
+- [ ] Right-to-left text (Arabic, Persian, Hebrew). Deferred: gpui wraps RTL paragraphs in visual order and maps carets and clicks wrongly in RTL runs (gpui-pre 0.3.14 and gpui 0.3.0). Revisit when upstream fixes it: [zed#31102](https://github.com/zed-industries/zed/issues/31102); [zed#57239](https://github.com/zed-industries/zed/pull/57239) is a reference design
 
 ### Agent Subsystem
 

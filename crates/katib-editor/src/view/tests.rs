@@ -13,7 +13,7 @@ use super::LiveEditor;
 /// An editor on `text` in a 600x400 window, drawn once.
 fn open(cx: &mut TestAppContext, text: &str) -> (AnyWindowHandle, Entity<LiveEditor>) {
     let text = text.to_owned();
-    let opened = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::init(cx);
         super::init(cx);
         let bounds = Bounds {
@@ -27,8 +27,11 @@ fn open(cx: &mut TestAppContext, text: &str) -> (AnyWindowHandle, Entity<LiveEdi
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| LiveEditor::new(text, window, cx))
         })
-        .expect("a test window")
     });
+    let opened = cx
+        .foreground_executor()
+        .block_test(opening)
+        .expect("a test window");
     cx.run_until_parked();
     opened
 }
