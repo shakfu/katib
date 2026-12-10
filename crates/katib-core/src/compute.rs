@@ -13,6 +13,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+mod html;
+
 use crate::{
     Vault,
     md::{self, Kind, Node},
@@ -94,6 +96,12 @@ pub enum Output {
     Markdown(String),
     /// A vault path, `/.katib/cache/compute/img/<sha256>.png`.
     Image(String),
+    /// HTML (`text/html`): a table or an interactive chart. Exports carry `html` as a
+    /// raw block; live mode draws `live`, markdown, or a notice when it is `None`.
+    Html {
+        html: String,
+        live: Option<String>,
+    },
     Text(String),
     Error(String),
 }
@@ -380,11 +388,13 @@ fn output(vault: &Vault, o: &Value) -> Option<Output> {
                 };
                 return image_file(vault, &bytes, ext).ok().map(Output::Image);
             }
-            if !data["text/plain"].is_null() {
-                return Some(Output::Text(text(&data["text/plain"])));
+            // Before plain text, which for an HTML object is often its Python repr.
+            if !data["text/html"].is_null() {
+                let html = text(&data["text/html"]);
+                let live = html::live_markdown(&html);
+                return Some(Output::Html { html, live });
             }
-            (!data["text/html"].is_null())
-                .then(|| Output::Error("HTML output, which katib cannot show".into()))
+            (!data["text/plain"].is_null()).then(|| Output::Text(text(&data["text/plain"])))
         }
         _ => None,
     }
@@ -544,7 +554,7 @@ mod tests {
             {"cell_type": "code", "source": "a(1)\n", "outputs": [
                 {"output_type": "stream", "name": "stdout", "text": ["hi\n"]},
                 {"output_type": "display_data", "data": {"image/png": png, "text/plain": "<Figure>"}},
-                {"output_type": "display_data", "data": {"text/html": "<b>"}},
+                {"output_type": "display_data", "data": {"text/html": ["<b>", "x</b>"], "text/plain": "B"}},
                 {"output_type": "error", "ename": "KeyError", "evalue": "'x'", "traceback": []},
             ]},
         ]})
@@ -561,7 +571,13 @@ mod tests {
         };
         assert!(path.starts_with("/.katib/cache/compute/img/") && path.ends_with(".png"));
         assert_eq!(fs::read(dir.0.join(&path[1..])).unwrap(), b"\x89PNG fake");
-        assert!(matches!(&second[2], Output::Error(e) if e.contains("HTML")));
+        assert_eq!(
+            second[2],
+            Output::Html {
+                html: "<b>x</b>".into(),
+                live: None
+            }
+        );
         assert_eq!(second[3], Output::Error("KeyError: 'x'".into()));
         assert_eq!(record.outputs("a(1)\n", 2), None);
         assert_eq!(record.outputs("b()\n", 0), None);

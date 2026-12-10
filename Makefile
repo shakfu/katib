@@ -22,8 +22,9 @@ check:
 # demo/.katib/config.toml, which is not set.
 VAULT ?= demo
 
+# Exports go to build/out/ here, not into the vault (KATIB_OUT).
 run:
-	cargo run -p katib -- "$(VAULT)"
+	KATIB_OUT="$(CURDIR)/build/out" cargo run -p katib -- "$(VAULT)"
 
 # Python with Jupyter, and an R library with IRkernel and the demo package, in
 # compute-stub/.venv (docs/dev/computations.md 4.4). Needs uv, R, and network once.

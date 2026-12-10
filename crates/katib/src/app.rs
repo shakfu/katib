@@ -42,6 +42,7 @@ mod journal;
 mod links;
 mod manage;
 mod overview;
+mod preview;
 mod settings;
 mod sidebar;
 mod sync;
@@ -74,6 +75,7 @@ actions!(
         PruneAttachments,
         ExportNote,
         RunAndExportNote,
+        PreviewNote,
         ExportForGithub,
         ExportGithubWiki,
         GoBack,
@@ -118,6 +120,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key!("shift-b"), ToggleBacklinks, c),
         KeyBinding::new(key!("shift-a"), ToggleAgent, c),
         KeyBinding::new(key!("shift-l"), AskAgent, c),
+        KeyBinding::new(key!("shift-r"), PreviewNote, c),
         KeyBinding::new(key!("q"), Quit, None),
         // VS Code's keys: cmd-[ is outdent in the raw editor, alt-left a word move on macOS.
         #[cfg(target_os = "macos")]
@@ -168,6 +171,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Edit Tags...", EditTags),
             MenuItem::action("Ask Agent About Selection", AskAgent),
             MenuItem::separator(),
+            MenuItem::action("Preview in Browser", PreviewNote),
             MenuItem::action("Export...", ExportNote),
             MenuItem::action("Run and Export...", RunAndExportNote),
         ]),
@@ -277,6 +281,11 @@ fn commands(note_open: bool) -> Vec<(&'static str, IconName, Box<dyn Action>)> {
             ),
             ("Delete note...", IconName::Delete, Box::new(DeleteNote)),
             (
+                "Preview note in browser",
+                IconName::Eye,
+                Box::new(PreviewNote),
+            ),
+            (
                 "Export note...",
                 IconName::ExternalLink,
                 Box::new(ExportNote),
@@ -377,6 +386,7 @@ pub struct Katib {
     tasks: Vec<katib_core::TaskRow>,
     tasks_show_done: bool,
     exporting: Option<export::Exporting>,
+    previewing: Option<preview::Previewing>,
     /// The active note's tags.
     note_tags: Vec<String>,
     /// The broken links dialog's rows, while it is open.
@@ -484,6 +494,7 @@ impl Katib {
             tasks: Vec::new(),
             tasks_show_done: false,
             exporting: None,
+            previewing: None,
             note_tags: Vec::new(),
             settings_error: None,
             agent_fields: None,
@@ -1012,6 +1023,7 @@ impl Katib {
             }))
             .on_action(cx.listener(|this, _: &PruneAttachments, w, cx| this.confirm_prune(w, cx)))
             .on_action(cx.listener(|this, _: &ExportNote, w, cx| this.prompt_export(false, w, cx)))
+            .on_action(cx.listener(|this, _: &PreviewNote, w, cx| this.preview(w, cx)))
             .on_action(
                 cx.listener(|this, _: &RunAndExportNote, w, cx| this.prompt_export(true, w, cx)),
             )

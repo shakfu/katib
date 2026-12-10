@@ -64,6 +64,15 @@ RENDER_TIMEOUT = 120
 CELL_TIMEOUT = 120
 FORMATS = {"html", "typst", "docx", "epub", "gfm", "revealjs", "pptx"}
 KERNELS = {"python": "python3", "r": "ir"}
+# Run in each Python kernel before its cells, as Quarto's setup does
+# (share/jupyter/lang/python/setup.py): plotly then emits HTML, not only its own MIME type.
+PYTHON_SETUP = """
+try:
+    import plotly.io as pio
+    pio.renderers.default = "notebook_connected"
+except ImportError:
+    pass
+"""
 
 
 class Refused(Exception):
@@ -237,6 +246,9 @@ def run_kernel(kernel, cells):
                    PYTHONDONTWRITEBYTECODE="1")
         km, kc = start_new_kernel(kernel_name=kernel, startup_timeout=60, cwd=cwd, env=env)
         try:
+            if kernel == KERNELS["python"]:
+                kc.execute_interactive(PYTHON_SETUP, output_hook=lambda msg: None,
+                                       timeout=CELL_TIMEOUT, allow_stdin=False)
             for count, cell in enumerate(cells, 1):
                 outputs = []
 

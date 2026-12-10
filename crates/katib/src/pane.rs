@@ -47,6 +47,8 @@ enum State {
 
 pub enum PaneEvent {
     Saved,
+    /// A run of the note's cells ended, with results or not.
+    Ran,
     OpenLink(Link),
     Close,
     /// Something failed that the user should hear about.
@@ -205,6 +207,7 @@ impl NotePane {
                     }
                     Err(e) => Compute::Failed(e),
                 };
+                cx.emit(PaneEvent::Ran);
                 cx.notify();
             });
         })

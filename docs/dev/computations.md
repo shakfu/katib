@@ -146,15 +146,18 @@ The container keeps synced code away from the user's files: a cell or a Lua filt
 
 ### 5.1 Contract
 
-Live mode draws markdown and local images only. A cell's output is one of:
+Live mode draws markdown and local images. A cell's output is one of:
 
 | result | MIME type | Python | R |
 |-|-|-|-|
 | table | `text/markdown` | `_repr_markdown_` ([IPython display](https://ipython.readthedocs.io/en/stable/config/integrating.html)) | a `repr::repr_markdown` method; data frames have one |
 | chart | `image/png`, `image/svg+xml` | `_repr_png_`, `_repr_svg_` | a plot |
+| HTML | `text/html` | `_repr_html_`: Great Tables, pandas, a Styler, plotly | an htmlwidget |
 | text | `text/plain` | `__repr__` | `print` |
 
-katib takes the first type it draws, in that order. An output with only `text/html` draws as a notice that it cannot be shown. pandas and plotly emit HTML by default, so a compute package must convert to markdown itself. The catalog's documentation states this.
+katib takes the first type it reads, in that order. HTML comes before plain text, which for an HTML object is often a long Python repr (19.9 KB for a Great Tables table).
+
+Exports and the browser preview carry HTML as a raw block. Live mode draws an HTML output's first table as a markdown table, as Quarto converts one for Word and PDF. Column alignment, bold and italic carry over; colours, borders and fonts do not. A row spanning the table is a line above or below it (a Great Tables title, subtitle or note), or a bold row between body rows (a group heading); HTML of only scripts and styles draws nothing; other HTML, such as a chart, draws as a notice. A Python kernel sets plotly's renderer to `notebook_connected` before the cells run, as Quarto does (`share/jupyter/lang/python/setup.py`); without it, plotly emits only its own MIME type, which katib does not read.
 
 ### 5.2 Display
 
@@ -169,6 +172,20 @@ katib takes the first type it draws, in that order. An output with only `text/ht
 The last response for each note is cached in `.katib/cache/compute/` (ignored), with its images as files beside it. A cell takes the outputs of the response cell with the same source, counting repeats in order: the SHA-256 of the cell's code and its occurrence index. Edits to the prose around a cell keep its output; an edited cell shows no output until the next run. q2 matches cells the same way.
 
 A note opens with its cached outputs and runs again in the background. A save that changes any code cell runs again. Offline, the cached outputs stay.
+
+### 5.4 HTML outputs in exports (2026-12-09)
+
+A note with a Great Tables table, a pandas Styler, a DataFrame and a plotly chart, run in the stub's kernel, then exported through katib's staging (great_tables 1.3.0, pandas 3.1.2, plotly 7.2.0, Quarto 1.10.18, q2 at `febe348` and 2.0.50):
+
+| Format | Renderer | Tables | plotly |
+|-|-|-|-|
+| HTML, Reveal.js | q2, in-process | as HTML, styled | shown; plotly.js from its CDN, since q2 cannot embed |
+| HTML, Reveal.js | `quarto` | as HTML, styled | shown, plotly.js embedded |
+| Word, PowerPoint, PDF (Typst) | `quarto` | native tables, values as formatted | dropped |
+| Word, PDF (Typst) | `q2` subprocess | native tables, values as formatted | dropped |
+| EPUB, GitHub markdown | `quarto` | tables | raw HTML |
+
+Quarto 1 running the same cells itself gives the same tables and drops plotly from Word and PDF too. Quarto and q2 both convert a raw HTML table to a native one ([HTML tables](https://quarto.org/docs/authoring/tables.html)); a Styler's cell colours are lost in that conversion.
 
 ## 6. The catalog
 

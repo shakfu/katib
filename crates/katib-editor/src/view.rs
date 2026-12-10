@@ -2,19 +2,25 @@
 //! `editor_host`, and draws the caret and selection from the leaf geometry.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    base::text::editor_host::{FlowPosition, LeafGeometry, RenderContext, collect_leaf_geometry},
+    base::text::{
+        MarkdownExtensions,
+        editor_host::{FlowPosition, LeafGeometry, RenderContext, collect_leaf_geometry},
+    },
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Escape, Input, InputEvent, InputState},
+        label::Label,
         menu::ContextMenuExt as _,
         v_flex,
     },
@@ -25,9 +31,72 @@ use gpui_kit::{
 use katib_core::{
     Link, Suggestion,
     complete::{completion_edit, wiki_query},
+    md,
 };
 
-use crate::{Document, Projection, reproject};
+use crate::{Document, Projection, project::CALLOUTS, reproject};
+
+/// How blocks draw: a link click only places the caret, and callouts are boxes.
+fn render_context(cx: &App) -> RenderContext {
+    let mut callouts = MarkdownExtensions::default();
+    for kind in CALLOUTS {
+        callouts = callouts
+            .block_surface(format!("callout-{kind}"), move |_, cx| {
+                callout(kind, true, cx)
+            })
+            .block_surface(format!("callout-{kind}-titled"), move |_, cx| {
+                callout(kind, false, cx)
+            })
+            .block_surface(format!("callout-{kind}-minimal"), move |_, cx| {
+                v_flex()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .border_l_4()
+                    .border_color(callout_color(kind, cx))
+            })
+            .block_surface(format!("callout-{kind}-title"), move |_, cx| {
+                div()
+                    .text_color(callout_color(kind, cx))
+                    .font_weight(FontWeight::SEMIBOLD)
+            });
+    }
+    RenderContext::from_app(cx)
+        .on_link_click(|_, _, _, _| {})
+        .with_markdown_extensions(Arc::new(callouts))
+}
+
+/// A callout of `kind` (`note`, ...), with the kind as its title unless it has its own.
+fn callout(kind: &'static str, title: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = callout_color(kind, cx);
+    let name = kind[..1].to_ascii_uppercase() + &kind[1..];
+    v_flex()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_l_4()
+        .border_color(color)
+        .bg(color.opacity(0.08))
+        .rounded(theme.radius)
+        .when(title, |d| {
+            d.child(
+                Label::new(name)
+                    .text_color(color)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+        })
+}
+
+fn callout_color(kind: &str, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match kind {
+        "note" => theme.info,
+        "tip" => theme.success,
+        "important" => theme.danger,
+        _ => theme.warning,
+    }
+}
 
 const CONTEXT: &str = "KatibEditor";
 
@@ -72,6 +141,8 @@ actions!(
         Redo,
         AcceptCompletion,
         Dismiss,
+        FixAtCaret,
+        FixAll,
     ]
 );
 
@@ -143,6 +214,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-up", SelectDocStart, c),
         KeyBinding::new("cmd-shift-down", SelectDocEnd, c),
         KeyBinding::new("cmd-f", OpenFind, c),
+        KeyBinding::new("cmd-.", FixAtCaret, c),
         KeyBinding::new("cmd-a", SelectAll, c),
         KeyBinding::new("cmd-c", Copy, c),
         KeyBinding::new("cmd-x", Cut, c),
@@ -233,6 +305,10 @@ pub struct LiveEditor {
     menu_actions: Rc<Vec<(SharedString, Box<dyn Action>)>>,
     /// The caret from the last prepaint, in window coordinates; anchors the menu.
     caret: Option<Bounds<Pixels>>,
+    /// The q2 issue under the pointer, and where the pointer entered it.
+    hover: Option<(md::Issue, Point<Pixels>)>,
+    /// The hover message's bounds from its last prepaint: the pointer may move into it.
+    hover_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -259,7 +335,7 @@ impl LiveEditor {
             selecting: false,
             click_at: None,
             // Clicking a link in the editor places the caret; it does not open the link.
-            context: RenderContext::from_app(cx).on_link_click(|_, _, _, _| {}),
+            context: render_context(cx),
             timing: Timing::default(),
             scroll: ScrollHandle::new(),
             autoscroll: true,
@@ -269,6 +345,8 @@ impl LiveEditor {
             find: None,
             menu_actions: Rc::default(),
             caret: None,
+            hover: None,
+            hover_bounds: Rc::default(),
         }
     }
 
@@ -434,15 +512,13 @@ impl LiveEditor {
     /// Draw this note's local images: paths resolve from note `id`'s folder in
     /// the vault at `root`, and never outside it.
     pub fn set_note(&mut self, root: std::path::PathBuf, id: String, cx: &mut Context<Self>) {
-        self.context = RenderContext::from_app(cx)
-            .on_link_click(|_, _, _, _| {})
-            .with_image_source(move |uri| {
-                let path = katib_core::paths::relative_path(&id, uri.as_ref()).map_or_else(
-                    || root.join(".katib/outside-the-vault"),
-                    |rel| root.join(rel),
-                );
-                path.into()
-            });
+        self.context = render_context(cx).with_image_source(move |uri| {
+            let path = katib_core::paths::relative_path(&id, uri.as_ref()).map_or_else(
+                || root.join(".katib/outside-the-vault"),
+                |rel| root.join(rel),
+            );
+            path.into()
+        });
         cx.notify();
     }
 
@@ -494,6 +570,7 @@ impl LiveEditor {
         }
         self.goal_x = None;
         self.autoscroll = true;
+        self.hover = None;
         window.notify_text_input_changed(&self.focus);
         self.update_completion();
         cx.emit(EditorEvent::Changed);
@@ -810,6 +887,18 @@ impl LiveEditor {
         let theme = cx.theme();
         for leaf in &self.projection.leaves {
             let ranges = out.entry(leaf.key).or_default();
+            for issue in &self.projection.issues {
+                let color = if issue.error {
+                    theme.danger.opacity(0.25)
+                } else {
+                    theme.warning.opacity(0.2)
+                };
+                ranges.extend(
+                    leaf.leaf_ranges(&issue.range)
+                        .into_iter()
+                        .map(|r| (r, color)),
+                );
+            }
             if !sel.is_empty() {
                 ranges.extend(
                     leaf.leaf_ranges(&sel)
@@ -869,10 +958,16 @@ impl LiveEditor {
             window,
             cx,
         );
+        // The caret did not move, and may be off screen (at 0 before any click): keep the view.
+        self.autoscroll = false;
         self.doc.seal();
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A click in the hover message is its button's.
+        if self.over_hover(e.position) {
+            return;
+        }
         // Ticking a box is not editing at it: the editor keeps its focus state.
         if let Some(marker) = self.checkbox_at(e.position) {
             self.toggle_item(marker, window, cx);
@@ -924,6 +1019,132 @@ impl LiveEditor {
         {
             self.moved(offset, true, window, cx);
         }
+        if self.over_hover(e.position) {
+            return;
+        }
+        let issue = self.issue_at(e.position);
+        if issue.as_ref() != self.hover.as_ref().map(|(i, _)| i) {
+            self.hover = issue.map(|i| (i, e.position));
+            cx.notify();
+        }
+    }
+
+    /// Whether window point `p` is in the hover message.
+    fn over_hover(&self, p: Point<Pixels>) -> bool {
+        self.hover.is_some() && self.hover_bounds.get().is_some_and(|b| b.contains(&p))
+    }
+
+    /// The q2 issue drawn under window point `p`.
+    fn issue_at(&self, p: Point<Pixels>) -> Option<md::Issue> {
+        let (key, geo) = self
+            .geometry
+            .iter()
+            .find(|(_, g)| g.bounds().contains(&p))?;
+        let at = self
+            .projection
+            .leaf(*key)?
+            .to_source(geo.index_for_position(p));
+        let issue = self
+            .projection
+            .issues
+            .iter()
+            .find(|i| i.range.contains(&at))?;
+        Some(issue.clone())
+    }
+
+    /// Replace the text with `new`, the caret kept where it was in the text around the
+    /// change, as one undo step.
+    fn rewrite(&mut self, new: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.doc.text();
+        if new == old {
+            return;
+        }
+        let pre = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suf = old[pre..]
+            .bytes()
+            .rev()
+            .zip(new[pre..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let head = match self.doc.head() {
+            h if h <= pre => h,
+            h if h >= old.len() - suf => new.len() - (old.len() - h),
+            _ => pre,
+        };
+        let head = (0..=head)
+            .rev()
+            .find(|&h| new.is_char_boundary(h))
+            .unwrap_or(0);
+        self.doc.seal();
+        self.edit(|d| d.replace_all(&new, head), window, cx);
+        // The caret stayed: keep the view.
+        self.autoscroll = false;
+        self.doc.seal();
+    }
+
+    fn apply_fix(&mut self, fix: &md::Fix, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = self.doc.text().to_owned();
+        if text.get(fix.range.clone()).is_none() {
+            return;
+        }
+        text.replace_range(fix.range.clone(), &fix.text);
+        self.rewrite(text, window, cx);
+    }
+
+    /// Apply the fix of the q2 issue at the caret, marked or not.
+    fn fix_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.doc.head();
+        let fix = md::parse_qmd(self.doc.text())
+            .issues
+            .into_iter()
+            .filter(|i| i.range.start <= head && head <= i.range.end)
+            .find_map(|i| i.fix);
+        if let Some(fix) = fix {
+            self.apply_fix(&fix, window, cx);
+        }
+    }
+
+    fn issue_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (issue, at) = self.hover.as_ref()?;
+        let theme = cx.theme();
+        let bounds = self.hover_bounds.clone();
+        let tip = v_flex()
+            .relative()
+            .gap_1()
+            .max_w(px(360.))
+            .px_2()
+            .py_1()
+            .text_sm()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .shadow_md()
+            .cursor(CursorStyle::Arrow)
+            .child(Label::new(issue.message.clone()))
+            .when_some(issue.fix.clone(), |tip, fix| {
+                tip.child(
+                    Button::new("issue-fix")
+                        .small()
+                        .outline()
+                        .label(fix.label.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_fix(&fix, window, cx);
+                        })),
+                )
+            })
+            .child(
+                canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        let tip = anchored().position(point(at.x, at.y + px(16.))).child(tip);
+        Some(deferred(tip).with_priority(1).into_any_element())
     }
 }
 
@@ -985,6 +1206,7 @@ impl Render for LiveEditor {
             .collect();
         let decorations = self.decorations(cx);
         let menu = self.completion_menu(cx);
+        let issue = self.issue_popover(cx);
         let find_bar = self.find_bar(cx);
         let (focus, actions) = (self.focus.clone(), self.menu_actions.clone());
         let has_selection = !self.doc.selection().is_empty();
@@ -1003,6 +1225,11 @@ impl Render for LiveEditor {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .on_action(cx.listener(|this, _: &FixAtCaret, w, cx| this.fix_at_caret(w, cx)))
+                    .on_action(cx.listener(|this, _: &FixAll, w, cx| {
+                        let fixed = md::fix_all(this.doc.text());
+                        this.rewrite(fixed, w, cx);
+                    }))
                     .on_action(cx.listener(|this, _: &Backspace, w, cx| {
                         this.edit(Document::backspace, w, cx)
                     }))
@@ -1168,6 +1395,12 @@ impl Render for LiveEditor {
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                        let in_tip = this.over_hover(window.mouse_position());
+                        if !hovered && !in_tip && this.hover.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.selecting = false),
@@ -1189,13 +1422,16 @@ impl Render for LiveEditor {
                             .into_any_element(),
                     })
                     .children(menu)
+                    .children(issue)
                     // A right-click keeps the selection: only the left button moves the caret.
                     .context_menu(move |menu, _, _| {
                         let menu = menu
                             .action_context(focus.clone())
                             .menu_with_disabled("Cut", Box::new(Cut), !has_selection)
                             .menu_with_disabled("Copy", Box::new(Copy), !has_selection)
-                            .menu("Paste", Box::new(Paste));
+                            .menu("Paste", Box::new(Paste))
+                            .separator()
+                            .menu("Fix q2 Marks", Box::new(FixAll));
                         let menu = if actions.is_empty() {
                             menu
                         } else {
@@ -1440,3 +1676,6 @@ impl EntityInputHandler for LiveEditor {
         self.source_at(p).map(|o| self.doc.to_utf16(o))
     }
 }
+
+#[cfg(test)]
+mod tests;
