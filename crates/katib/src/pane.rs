@@ -25,6 +25,7 @@ use katib_core::{
 use katib_editor::{EditorEvent, LiveEditor};
 
 use crate::compute::Service;
+use crate::q2::{Issues, Q2};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -47,6 +48,8 @@ enum State {
 
 pub enum PaneEvent {
     Saved,
+    /// A run of the note's cells ended, with results or not.
+    Ran,
     OpenLink(Link),
     Close,
     /// Something failed that the user should hear about.
@@ -73,6 +76,8 @@ pub struct NotePane {
     /// The notebook last sent; a response to an older one is dropped.
     sent: Option<String>,
     compute: Compute,
+    /// The window's `q2 lsp`, which marks this note's issues in live mode.
+    q2: Option<Entity<Q2>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -158,6 +163,7 @@ impl NotePane {
             service,
             sent: None,
             compute: Compute::Idle,
+            q2: None,
             _subscriptions: subscriptions,
         };
         // Cached outputs show at once; the run refreshes them.
@@ -205,10 +211,33 @@ impl NotePane {
                     }
                     Err(e) => Compute::Failed(e),
                 };
+                cx.emit(PaneEvent::Ran);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Mark q2's issues of this note in live mode, from `q2`, from now on.
+    pub fn watch_q2(&mut self, q2: Entity<Q2>, cx: &mut Context<Self>) {
+        self._subscriptions.extend([
+            cx.subscribe(&q2, |this, _, issues: &Issues, cx| {
+                if std::path::absolute(&this.entry.path).is_ok_and(|p| p == issues.path) {
+                    let (text, issues) = (issues.text.clone(), issues.issues.clone());
+                    this.live
+                        .update(cx, |e, cx| e.set_q2_issues(text, issues, cx));
+                }
+            }),
+            cx.on_release(|this, cx| {
+                let path = this.entry.path.clone();
+                if let Some(q2) = &this.q2 {
+                    q2.update(cx, |q2, _| q2.close(&path));
+                }
+            }),
+        ]);
+        let (path, text) = (self.entry.path.clone(), self.text(cx));
+        q2.update(cx, |q2, cx| q2.send(&path, &text, cx));
+        self.q2 = Some(q2);
     }
 
     /// Whether the file holds the buffer, so a commit would not catch a half-saved edit.
@@ -415,6 +444,10 @@ impl NotePane {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(q2) = self.q2.clone() {
+            let (path, text) = (self.entry.path.clone(), self.text(cx));
+            q2.update(cx, |q2, cx| q2.send(&path, &text, cx));
+        }
         let now = Instant::now();
         self.last_change = now;
         self.dirty_since.get_or_insert(now);

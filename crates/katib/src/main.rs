@@ -5,6 +5,7 @@ mod app;
 mod complete;
 mod compute;
 mod pane;
+mod q2;
 mod vaults;
 
 /// A temporary directory path unique to this process and call.

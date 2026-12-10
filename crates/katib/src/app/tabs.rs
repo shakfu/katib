@@ -4,7 +4,7 @@
 
 use gpui_kit::*;
 
-use super::{Katib, notify_error};
+use super::{Katib, notify_error, preview::Trigger};
 use crate::pane::{NotePane, PaneEvent};
 
 /// How many places back and forward a tab remembers.
@@ -213,12 +213,23 @@ impl Katib {
             }
         };
         let (vault, index, mode) = (self.vault.clone(), self.index.clone(), self.mode);
-        let pane = cx.new(|cx| NotePane::new(vault, index, entry, text, mode, window, cx));
+        let q2 = self.q2.clone();
+        let pane = cx.new(|cx| {
+            let mut pane = NotePane::new(vault, index, entry, text, mode, window, cx);
+            pane.watch_q2(q2, cx);
+            pane
+        });
         let subscription =
             cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
                 PaneEvent::Saved => {
                     this.sync.note_change();
                     this.refresh(cx);
+                    let id = pane.read(cx).entry.id.clone();
+                    this.preview_changed(&id, Trigger::Saved, window, cx);
+                }
+                PaneEvent::Ran => {
+                    let id = pane.read(cx).entry.id.clone();
+                    this.preview_changed(&id, Trigger::Ran, window, cx);
                 }
                 PaneEvent::OpenLink(link) => this.follow(link.clone(), window, cx),
                 PaneEvent::Error(message) => notify_error(window, cx, message.clone()),

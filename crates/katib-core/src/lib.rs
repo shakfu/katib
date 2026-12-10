@@ -12,6 +12,7 @@ mod manage;
 pub mod md;
 mod note;
 pub mod paths;
+pub mod q2;
 pub mod tasks;
 #[cfg(test)]
 mod test_dir;

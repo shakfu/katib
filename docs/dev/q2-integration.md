@@ -200,3 +200,113 @@ Alternative: a cargo feature `q2-core` on `main`, off by default, in place of a 
 
 Start on the branch. Move to a feature if the variant survives step 5.
 
+
+## Variant: `q2-proc` branch
+
+Code: branch `q2-proc`. It runs q2 only as a process: `q2 render`, `q2 preview`, `q2 lsp`. It links no q2 crate, so it needs none of `q2-core`'s resolution workarounds. `main` is not touched; q2-independent pieces of `q2-core` are ported here as needed.
+
+### Steps
+
+1. Export: `q2 render` before `quarto` for plain HTML and Reveal.js.
+2. Browser preview: a resident `q2 preview --no-browser` on the staged note, falling back to render-on-save without `q2`.
+3. Live mode: marks and fixes from `q2 lsp` diagnostics. Check whether its semantic tokens carry divs and spans for callouts.
+4. Results against `q2-core`.
+
+### Criteria, beyond those above
+
+- Keystroke-to-mark latency: `q2 lsp` against `pampa`'s 0.75 ms.
+- What works with `q2` missing.
+- Recovery when `q2` crashes or hangs.
+- Whether one bad block hides marks elsewhere.
+
+### Results: step 1, export (2026-12-10)
+
+`q2` 2.0.50. A plain HTML or Reveal.js export runs `q2 render --no-execute --json-errors` (`export::render_q2`). A q2 error falls back to the `quarto` and compute-service cascade; with no `q2` installed it is skipped.
+
+- **Output** is a folder, as in `q2-core`: `<out>/<id>_<format>/`, with the note's folder kept inside it.
+- **Vault defaults** go into the staged `_quarto.yml`, as in `q2-core`. Only q2's project file has `quarto-required: "^2"`, which silences warning `Q-5-53`; Quarto 1 refuses that line.
+- **Lua filters** are not refused. A filter crash ends `q2`, not the editor.
+- **Cancel** kills the process, unlike the in-process render.
+- **Lone quotes.** `--json-errors` gives every parse error in one pass, as 1-based lines and character columns. A `q2 render --dry-run` (about 20 ms) finds them first, and katib escapes the quotes they point at before rendering; the preview does the same. q2's lines count the staged note, whose front matter differs, so an error message quotes the source line instead of a line number.
+- **Search path** adds `~/.local/bin`, where q2's installer puts it; an app opened from the Finder lacks it.
+
+### Results: step 2, browser preview (2026-12-10)
+
+"Preview in Browser" (`cmd-shift-r`) starts `q2 preview --no-browser` on the staged note (`export::preview::Q2Preview`) and opens its address. Each save, and each end of a cell run, writes the staged note again, with its cached outputs; q2's watcher sees the change and patches the page. Triggers and queueing are `q2-core`'s step 9.
+
+- **Lone quotes.** Each publish escapes them as export does (step 1), off the UI thread. Without it, the demo note's inch marks failed the page (`Q-2-11`).
+- **Folder.** `q2 preview` watches files, so the staged note is copied into a folder that lives as long as the server. Only changed files are written, each by a rename, so the watcher sees no partial file and no spurious change.
+- **Start.** q2 prints its address about 30 ms before it accepts connections. katib waits for the port, up to 15 s, before opening the browser.
+- **Lifetime.** On Unix, q2 runs under an `sh` guard that kills it when katib's end of a pipe closes, so a crash of katib leaves no server. Previewing another note, or quitting, stops it. A server that died is started again on the next save, with a warning.
+- **Without q2.** If `q2` is missing or fails to start, Quarto renders the page to a file that reloads itself, as on `q2-core`.
+- **In a browser.** `demo/Idea Box/Eurorack Platform.md` previews in the default browser (2026-12-10, after the quote fix). Save-to-patch latency is not measured. The page renders from q2's synced project in the browser, possibly in wasm (inferred from `q2 preview --help`), so it may differ from `q2 render`'s HTML.
+
+### Results: step 3, live mode marks (2026-12-10)
+
+Live mode keeps `pulldown-cmark`'s reading. It marks two kinds of issue:
+
+- katib's own, from its CommonMark read: setext headings, reference links and their definitions (`md::issues`). q2 reports nothing for these; `q2-core` marked them the same way.
+- q2's, from a `q2 lsp` per window (`katib_core::q2`, `crates/katib/src/q2.rs`). Each tab sends its text on every change, saved or not.
+
+Hover messages, `cmd-.`, "Fix q2 Marks" and the fixes are `q2-core`'s. q2's issues are kept with the text they are for, and move with later edits until q2 reports again (`md::remap`). An edit across one drops it.
+
+**What `q2 lsp` gives** (`q2` 2.0.50):
+
+- Diagnostics with codes, for unsaved text. Positions count characters, not the protocol's default UTF-16 units; no other encoding is negotiated. Each warning is published twice.
+- No AST. Semantic tokens are lexical (heading text, emphasis, `{...}` attributes) and carry no div structure. The protocol extensions give metadata and a document profile.
+- So this variant has no q2 reading of blocks, callouts or attribute spans. Drawing them needs `pampa`, or katib re-implementing Quarto's parser.
+
+**Fixes.** Definition lists (`Q-2-54`), indented code (`Q-2-59`) and fence info words (a parse error with no code) keep `q2-core`'s fixes, located from where q2 points (`md::q2_fix`). A lone quote (`Q-2-11`) has none, as on `q2-core`.
+
+**One error hides every warning.** With any error in the note, q2 publishes only errors. Errors in separate blocks are all reported. `pampa` per block, on `q2-core`, had no such coupling.
+
+**Latency**, `demo/Idea Box/Eurorack Platform.md` (7.6 KB):
+
+| | Time |
+|-|-|
+| `q2 lsp`, open to diagnostics | 23 ms |
+| `q2 lsp`, change to diagnostics, median of 30 | 14 ms (max 15 ms) |
+| `pampa` in-process, per keystroke (`q2-core`) | 0.75 ms |
+
+Marks arrive one or two frames after a keystroke; the caret's segment shows none in either variant. The 32 demo notes open in 90 ms; one has errors (the inch marks).
+
+**Failure handling.**
+
+- `q2` missing: katib's own marks only.
+- `q2 lsp` exits on stdin EOF, so a katib crash ends it. A q2 that died is started again on the next edit, at most once per 10 s, with every open note.
+- Messages go to q2 from a writer thread: a hung q2 cannot block the editor on a full pipe. A hung q2 is not detected, since its process still runs: marks stop updating, and the queue of unsent texts grows without bound until katib quits.
+
+**Unchecked in the running app.** Tests cover the client against `q2` and the editor in a headless window; the window wiring is not exercised by a test.
+
+### Results: step 4, against `q2-core` (2026-12-10)
+
+Same machine and toolchain as `q2-core`'s steps 1 to 3; sccache off. `q2-core` numbers are from its sections above.
+
+| | `q2-core` | `q2-proc` |
+|-|-|-|
+| q2 crates linked | `quarto-core`, `pampa` and their closure: 390 packages | none |
+| Resolution workarounds | 3, rechecked on each q2 bump | none |
+| Clean release build | 9 min 5 s, before rendering was called | 3 min 23 s (`main`: 3 min 31 s) |
+| Binary, release | 150 MB, 132 MB stripped | 43 MB, 33 MB stripped (`main`: 43 MB) |
+| Needs installed | nothing for HTML and Reveal.js | the 178 MB `q2` binary, else Quarto as before |
+| HTML export render | 8 ms warm, about 110 ms first | about 90-120 ms per process |
+| Export cancel | once the render ends | kills q2 |
+| Lua filter crash | ends the editor, so `filters:` is refused | ends q2; filters allowed |
+| Browser preview | render to a file per save; the page polls and reloads | resident `q2 preview`; the page is patched in place, keeping scroll. Save-to-patch time unmeasured: no browser here |
+| Live mode reading | q2's, per block: callouts, attribute spans, its readings of setext and reference links | CommonMark's; no callouts or spans |
+| Marks latency | 0.75 ms per keystroke, synchronous | 14 ms median per change, asynchronous |
+| Marks with an error present | warnings kept; errors stay in their block | every warning hidden until the error is gone |
+| Fixes | setext, reference links, definitions, definition lists, indented code, fence info | the same set |
+| q2 crash or exit | the editor ends | restarted on the next edit; a hang is not detected |
+| Mergeable to `main` now | no: git dependencies on `publish = false` crates | yes: no new dependency but `async-channel`, already in the workspace |
+
+`q2-proc`'s `Cargo.lock` has 40 more packages than `main`'s: `gpui-kit`'s `test-support` (criterion, proptest), a dev dependency of the headless editor tests. The release binary does not link them.
+
+**Reading.** This is an inference from the table, not a measured preference.
+
+- Latency does not separate them for a user. Both export renders and both mark times are under a typing pause; `q2-core`'s 0.75 ms is synchronous, `q2-proc`'s 14 ms lands a frame or two late.
+- What only `q2-core` gives is q2's reading in live mode: callouts, spans, and per-block marks that survive an error elsewhere. Each needs `pampa`'s AST, which `q2 lsp` does not expose.
+- What only `q2-proc` gives is a `main`-compatible build: no git dependencies, no workarounds, `main`'s build time and size, and q2 failures isolated from the editor.
+- The third variant named under "Order once unblocked", `pampa` alone, would sit between them: `q2-proc`'s export and preview, with `pampa` linked for live mode's reading only. It inherits `pampa`'s `publish = false` block, but none of `quarto-core`'s three workarounds (inferred: they come from `quarto-core`'s jupyter and wasm dependencies).
+
+**Open.** Save-to-patch time of the browser preview, and the window wiring of live-mode marks, need the running app.
