@@ -55,11 +55,22 @@ pub fn open(root: &Path, cx: &mut App) -> Result<(), String> {
         window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
         ..component::TitleBar::window_options()
     };
-    open_window(options, cx, |window, cx| {
+    let opening = open_window(options, cx, move |window, cx| {
         cx.new(|cx| app::Katib::new(vault, index, window, cx))
+    });
+    // The window opens asynchronously; with none open, a failure ends the app.
+    cx.spawn(async move |cx| {
+        if let Err(e) = opening.await {
+            eprintln!("katib: cannot open the window: {e}");
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
+        }
     })
-    .map(|_| ())
-    .map_err(|e| format!("cannot open the window: {e}"))
+    .detach();
+    Ok(())
 }
 
 /// Ask for a vault folder. `None` if the dialog was cancelled or could not be shown.

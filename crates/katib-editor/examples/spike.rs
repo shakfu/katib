@@ -56,6 +56,6 @@ fn main() {
                 Spike { editor }
             })
         })
-        .expect("open the window");
+        .detach_and_log_err(cx);
     });
 }

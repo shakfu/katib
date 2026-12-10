@@ -110,6 +110,15 @@ pub enum EditorEvent {
     OutputClicked(usize),
 }
 
+/// The font for note text, set by the app. Unset parts inherit the window's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoteFont {
+    pub family: Option<SharedString>,
+    pub size: Option<Pixels>,
+}
+
+impl Global for NoteFont {}
+
 /// Edits further apart than this are separate undo steps.
 const UNDO_PAUSE: Duration = Duration::from_secs(1);
 
@@ -947,6 +956,12 @@ impl Render for LiveEditor {
         self.timing.project = started.elapsed();
         self.timing.started = Some(started);
 
+        let font = cx.try_global::<NoteFont>().cloned().unwrap_or_default();
+        // Heading sizes and block gaps are worked out here, before the container's size applies.
+        let context = match font.size {
+            Some(size) => &self.context.clone().with_body_font_size(size),
+            None => &self.context,
+        };
         let segments: Vec<AnyElement> = self
             .projection
             .segments
@@ -960,7 +975,7 @@ impl Render for LiveEditor {
                         block.render_with_id(
                             id,
                             FlowPosition::at(&[block], 0, true),
-                            &self.context,
+                            context,
                             window,
                             cx,
                         )
@@ -1168,6 +1183,8 @@ impl Render for LiveEditor {
                             .w_full()
                             .px_8()
                             .py_6()
+                            .when_some(font.family, |d, family| d.font_family(family))
+                            .when_some(font.size, |d, size| d.text_size(size))
                             .children(segments)
                             .into_any_element(),
                     })

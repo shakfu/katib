@@ -6,6 +6,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Fonts.** Settings > Appearance > Fonts sets the note font and size (live mode; headings scale with the size) and the code font and size (code blocks and raw mode). Like themes, they are per machine, in `appearance.json`. The interface keeps the system font.
+
 - **Themes and dark mode.** Settings > Appearance chooses Light, Dark or Follow the system, and a theme for each. Three themes ship: Paper (light), Ink and Slate (dark). More theme sets are JSON files in gpui-kit's format in `themes/` in katib's config folder; katib reloads them on change. The choice is per machine, in `appearance.json` there, not in the vault: two machines with different displays may want different modes.
 
 - **Show vault folder.** A sidebar button opens the vault's root folder in Finder, or the file manager off macOS.
@@ -23,6 +25,8 @@ All notable changes to katib. The format follows [Keep a Changelog](https://keep
 - **Drag to move.** Drag a note or folder in the sidebar onto a folder, a note (its folder), or the empty space (the top of the shown tree). The move dialog opens with the destination filled in and lists the links it will update; Enter moves. Over moving on drop: a move rewrites links across the vault and has no undo, so a misdrop should cost one Escape.
 
 ### Changed
+
+- **gpui-kit 0.13.** Up from 0.11 (gpui-pre 0.3.16). Windows now open asynchronously, so a window that fails to open is logged, and katib quits only if no other window is open.
 
 - **Notes are labelled by file name.** The tree, tabs, breadcrumb, title bar, command palette, backlinks and overview show a note's file name, or a folder page's folder name, in place of its title. A renamed `Ideas.md` with `# Ideas` kept showing "Ideas", while the rename dialog and links used the file name. Over renaming the file when the heading changes: that would rewrite links across the vault on every heading edit. The palette shows a differing title beside the id, and still matches it. The tree sorts by name.
 

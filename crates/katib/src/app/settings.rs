@@ -7,7 +7,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     searchable_list::SearchableVec,
     select::{Select, SelectEvent, SelectState},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+    setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
     v_flex,
 };
 use gpui_kit::*;
@@ -55,6 +55,7 @@ pub(super) struct AgentFields {
 impl Katib {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_error = None;
+        appearance::load_fonts(cx);
         self.agent.update(cx, |a, _| a.reload_memory());
         self.load_agent_fields(window, cx);
         let this = cx.entity();
@@ -440,15 +441,7 @@ fn appearance_page(this: &Entity<Katib>, cx: &App) -> SettingPage {
     // Each field sets one part of the choice and keeps the rest.
     let set = |f: fn(&mut Appearance, SharedString)| {
         let this = this.clone();
-        move |value: SharedString, cx: &mut App| {
-            let mut chosen = appearance::current(cx).clone();
-            f(&mut chosen, value);
-            let saved = appearance::set(chosen, cx);
-            this.update(cx, |k, cx| {
-                k.settings_error = saved.err().map(|e| format!("appearance.json: {e}"));
-                cx.notify();
-            });
-        }
+        move |value: SharedString, cx: &mut App| change_appearance(&this, |a| f(a, value), cx)
     };
     let mode = SettingField::dropdown(
         vec![
@@ -490,6 +483,48 @@ fn appearance_page(this: &Entity<Katib>, cx: &App) -> SettingPage {
         ),
         None => "This machine has no config folder for more themes.".into(),
     };
+    // "" is the default: the interface font for notes, the theme's for code.
+    let font = |get: fn(&Appearance) -> &Option<String>, f: fn(&mut Appearance, Option<String>)| {
+        let mut options = vec![(SharedString::default(), "Default".into())];
+        options.extend(appearance::fonts(cx).iter().map(|n| (n.clone(), n.clone())));
+        let this = this.clone();
+        SettingField::scrollable_dropdown(
+            options,
+            move |cx: &App| {
+                get(appearance::current(cx))
+                    .clone()
+                    .unwrap_or_default()
+                    .into()
+            },
+            move |value: SharedString, cx: &mut App| {
+                let family = (!value.is_empty()).then(|| value.to_string());
+                change_appearance(&this, |a| f(a, family), cx)
+            },
+        )
+    };
+    let size = |get: fn(&App) -> f64, f: fn(&mut Appearance, f32)| {
+        let this = this.clone();
+        let range = appearance::SIZES;
+        SettingField::number_input(
+            NumberFieldOptions {
+                min: (*range.start()).into(),
+                max: (*range.end()).into(),
+                step: 1.,
+            },
+            get,
+            move |value, cx| change_appearance(&this, |a| f(a, value as f32), cx),
+        )
+    };
+    let note_font = font(|a| &a.note_font, |a, v| a.note_font = v);
+    let note_size = size(
+        |cx| f32::from(appearance::sizes(cx).0).into(),
+        |a, v| a.note_size = Some(v),
+    );
+    let code_font = font(|a| &a.code_font, |a, v| a.code_font = v);
+    let code_size = size(
+        |cx| f32::from(appearance::sizes(cx).1).into(),
+        |a, v| a.code_size = Some(v),
+    );
     let error = SettingItem::render({
         let this = this.clone();
         move |_, _, cx| {
@@ -512,9 +547,33 @@ fn appearance_page(this: &Entity<Katib>, cx: &App) -> SettingPage {
             SettingGroup::new()
                 .title("Themes")
                 .item(SettingItem::new("Light theme", light))
-                .item(SettingItem::new("Dark theme", dark).description(folder))
+                .item(SettingItem::new("Dark theme", dark).description(folder)),
+        )
+        .group(
+            SettingGroup::new()
+                .title("Fonts")
+                .item(SettingItem::new("Note font", note_font).description("Live mode's text."))
+                .item(
+                    SettingItem::new("Note size", note_size).description("Headings scale with it."),
+                )
+                .item(
+                    SettingItem::new("Code font", code_font)
+                        .description("Code blocks and raw mode."),
+                )
+                .item(SettingItem::new("Code size", code_size))
                 .item(error),
         )
+}
+
+/// Change one part of the appearance, save it, and show why saving failed.
+fn change_appearance(this: &Entity<Katib>, f: impl FnOnce(&mut Appearance), cx: &mut App) {
+    let mut chosen = appearance::current(cx).clone();
+    f(&mut chosen);
+    let saved = appearance::set(chosen, cx);
+    this.update(cx, |k, cx| {
+        k.settings_error = saved.err().map(|e| format!("appearance.json: {e}"));
+        cx.notify();
+    });
 }
 
 /// The built-in agent's provider and model. They are this machine's, in katib's config folder,
