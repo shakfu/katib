@@ -1,10 +1,10 @@
 # q2 crates for katib
 
-Status, 2026-12-09. On `main`: a plan, deferred until the crates katib needs are on crates.io (`TODO.md`, "Quarto and q2"). On branch `q2-core`: steps 1 to 5, 8 and 9 built; 6 and 7 built and removed ("Variant: `q2-core` branch", below). Not merged: the branch waits for q2 2.0 and crate publication, rechecked January 2027.
+Status, 2026-12-10. Merged into `main` (`0e7b644`): live mode reads notes with `pampa`, and HTML and Reveal.js render in-process with `quarto-core` ("In-process q2", below). The crates are still unpublished, so they are git dependencies pinned to a q2 commit. `main` before the merge is branch `base`; the process variant is branch `q2-proc`.
 
 [q2](https://github.com/quarto-dev/q2) is the Rust rewrite of Quarto: 60 crates in one workspace, MIT, 2.0 expected January 2027 ([#1495](https://github.com/quarto-dev/q2/discussions/1495)). This file lists which crates katib would use, and what blocks each. Facts come from each crate's `Cargo.toml` on `main` as of this date.
 
-Rule kept from `TODO.md`: katib does not re-implement Quarto. On `main`, rendering stays a `quarto` or `q2` subprocess, or the compute service. The `q2-core` variant below tests rendering in-process.
+Rule kept from `TODO.md`: katib does not re-implement Quarto. HTML and Reveal.js render in-process with q2; other formats stay a `quarto` or `q2` subprocess, or the compute service.
 
 ## Publication
 
@@ -27,14 +27,19 @@ Parses `.qmd` into a Pandoc AST with source locations. With `default-features = 
 Uses in katib:
 
 - Live mode's markdown engine in place of `pulldown-cmark` in `katib-core/src/md.rs` (the "broad" option in `TODO.md`).
+
 - Slide structure for slide breaks in live mode (the "narrow" option).
+
 - Code cells and their `#|` options, now found by `katib-core/src/compute.rs`.
+
 - Quarto syntax `pulldown-cmark` does not read: divs (`:::`), spans with attributes, cross-references, shortcodes.
 
 Checks before adopting:
 
 - Parse time for a 32 KiB note against `pulldown-cmark`'s 0.20 ms and the 8 ms frame (the spike in `TODO.md`).
+
 - It builds on stable. Its only `#![feature]` is behind `cfg(coverage_nightly)`, so the nightly pin looks tied to q2's wasm builds. This is an inference; the spike confirms it.
+
 - Every katib-core consumer of `md::Node` moves to the Pandoc AST: links, headings, tasks, the editor's live-mode blocks. This is the largest cost on this list.
 
 Blocked: `publish = false` on all three.
@@ -65,58 +70,72 @@ Use: front matter. `katib-core/src/front.rs` reads top-level `key: value` lines 
 
 Checks: whether it writes YAML. `front::set` edits a field in place, keeping other lines as written. A parser alone replaces only `front::read`. Its MSRV is unchecked.
 
-Not blocked. It is outside the deferral's scope only if front matter needs nested options; today it does not.
+Not blocked: it is on crates.io. katib needs it only if front matter needs nested options; today it does not.
 
 ### 5. Lower value
 
 - `quarto-math`: TeX math to Typst and OMML. For math in live mode, if katib draws math.
+
 - `quarto-citeproc`, `quarto-csl`: citations in live mode. Export already has them through Quarto.
 
 ## Not for katib
 
-- `quarto-core` on `main`: the render pipeline. See the `q2-core` variant below.
+- `quarto-core` on `main`: the render pipeline. See "In-process q2" below.
+
 - `quarto-hub`, `quarto-p2p`: collaborative editing over Automerge. katib syncs with git; adopting these changes the sync model.
+
 - `quarto-sass`, `quarto-brand`, `quarto-navigation`, `quarto-doctemplate`, `quarto-transpile`: website and theme output.
+
 - `quarto-project-*`, `quarto-publish`, `quarto-preview`, `quarto-source-fetch`: Quarto CLI commands.
+
 - `wasm-*`, `quarto-trace*`, `quarto-test`, `quarto-output-extract`, `perf-harness`, `xtask`: q2's own builds and tests.
 
-## Order once unblocked
+## Order
 
-1. `pampa` parse-only spike: build, time, and map `md::Node` uses. It settles the broad or narrow decision.
+1. Done: `pampa` parse-only spike, and the broad decision.
+
 2. `quarto-highlight`, which needs no AST change in katib.
-3. `pampa` as live mode's engine, if the spike passes.
+
+3. Done: `pampa` as live mode's engine (step 8 below).
+
 4. `quarto-lsp-core` diagnostics.
 
-## Variant: `q2-core` branch
+5. On publication: replace the git pins with crates.io versions, and drop the workarounds (steps 1 to 3 results).
 
-Code: branch `q2-core`, from commit `08991cb`. `main` holds this plan only.
+## In-process q2
 
-A katib build that renders in-process with `quarto-core`, on a branch off `main`. It tests whether in-process rendering is worth its costs before any of it reaches `main`.
+Built on branch `q2-core` from `08991cb`, merged into `main` on 2026-12-10 (`0e7b644`). The steps and results below are the branch's record. A git dependency is allowed: `publish = false` blocks only crates.io.
 
-A branch can use a git dependency, which `publish = false` does not block. The deferral above applies to `main` only.
+### Why it was a variant
 
-### Why a variant
-
-On `main`, rendering is a subprocess, for these reasons:
+Before the merge, rendering was a subprocess, for these reasons:
 
 1. Formats other than HTML still need Pandoc ([#1495](https://github.com/quarto-dev/q2/discussions/1495)), so a subprocess path stays in any case.
+
 2. `quarto-core` has about 60 direct dependencies, among them `pampa` with Lua, Sass, `oxc` and tokio.
+
 3. There is no promise of crate api stability.
+
 4. A crash or hang in a Lua filter's C code takes down the editor with its unsaved buffers.
+
 5. It brings q2's kernel management into katib, which sends code to the compute service.
 
 In-process rendering offers three things the subprocess does not:
 
 - Preview latency: no process start or project discovery per render. This is for the WebView preview in `TODO.md`.
+
 - Source locations kept through the render (`quarto-ast-reconcile`), for a click in the preview to reach the note.
+
 - HTML and Reveal.js export with no Quarto installed and no compute service configured.
 
-The variant measures whether these outweigh the costs.
+The variant measured whether these outweigh the costs. The decision is below.
 
 ### Scope
 
 - HTML and Reveal.js render in-process. Docx, PowerPoint and PDF stay on the `quarto` or `q2` subprocess cascade (`crates/katib/src/app/export.rs`).
+
 - Live mode kept `pulldown-cmark` until step 8, so the render was measured alone.
+
 - Cells do not run in-process. Their outputs come from katib's cache (`.katib/cache/compute/`), as export staging does now.
 
 ### `quarto-core` api to use
@@ -124,20 +143,31 @@ The variant measures whether these outweigh the costs.
 From `crates/quarto-core/src/lib.rs` on q2 `main`, 2026-12-09:
 
 - `render_qmd_to_html(content: &[u8], source_name, &mut RenderContext, &HtmlRenderConfig, runtime) -> RenderOutput`: async; native callers drive it with `pollster::block_on`. It takes the note's bytes, so a preview can render an unsaved buffer.
+
 - `render_qmd_to_preview_ast(...)`: the serialized AST and diagnostics for a preview. It takes an optional engine registry and a `CapturePayload`, which may be how cached outputs could be passed in; unchecked.
+
 - `render_to_file(input_path, format, &RenderToFileOptions, runtime)`: renders a file to disk, for export.
+
 - `ProjectContext::discover`, `RenderContext::new`, `BinaryDependencies::discover`, `Format::html()`: setup, as in the crate's doc example.
 
 ### Steps
 
 1. Branch `q2-core` from `main`. Add `quarto-core` as a git dependency pinned to a q2 commit (`rev = "..."`). Bump the pin by hand, never by tracking a branch.
+
 2. Toolchain: try stable first. If it fails, use q2's `rust-toolchain.toml` channel (`nightly-2026-04-28` today) on the branch only.
+
 3. Build-only measurement: clean build time, incremental build time, and binary size, each against `main`.
+
 4. Export: render HTML and Reveal.js with `render_to_file`, the staged note as input. Keep the subprocess for every other format, and as a fallback when the in-process render errors.
+
 5. Time a render of a typical note in-process, and with `q2 render` as a subprocess. Done; the variant goes on, and a resident `q2` process is tested on its own branch (step 5 results).
+
 6. Preview: `render_qmd_to_html` on a background thread, never the UI thread, into the WebView from the `TODO.md` spike, re-rendered after edits settle. Built, then removed (below).
+
 7. Source mapping from the preview to the note, if `RenderOutput` or `PreviewAstOutput` carries locations. Built, then removed with step 6.
+
 8. Live mode reads notes with `pampa` (candidate 1).
+
 9. Preview in the browser: the note rendered with its cached outputs, again on each save and each run of its cells.
 
 ### Results: steps 1 to 3 (2026-12-09)
@@ -149,8 +179,10 @@ q2 pinned at `febe348`; stable Rust 1.100.1; Apple M-series, 8 cores; sccache of
 **Resolution needs three workarounds**, each rechecked on every q2 bump:
 
 1. q2's `[patch.crates-io]` does not reach a consumer. katib copies the `runtimelib` and `jupyter-protocol` patches (a fork at `cscheid/runtimed`). Without them `quarto-core` fails to compile.
+
 2. The lockfile must hold `jupyter-protocol` 2.0.0 from the fork only. Cargo otherwise also picks crates.io's 2.0.4, and two `JupyterMessage` types fail to unify.
-3. `quarto-system-runtime` pins `wasm-bindgen-futures = "=0.4.58"` for q2's wasm hub client. That forces `wasm-bindgen` 0.2.108; gpui-kit 0.11 needs 0.2.120 or later, and cargo resolves wasm-only dependencies on every target. katib patches in `vendor/quarto-system-runtime` with the pin relaxed (`vendor/README.md`, both on the `q2-core` branch).
+
+3. `quarto-system-runtime` pins `wasm-bindgen-futures = "=0.4.58"` for q2's wasm hub client. That forces `wasm-bindgen` 0.2.108; gpui-kit 0.11 needs 0.2.120 or later, and cargo resolves wasm-only dependencies on every target. katib patches in `vendor/quarto-system-runtime` with the pin relaxed (`vendor/README.md`). Kept with gpui-kit 0.13 (`wasm-bindgen` 0.2.130 in the lockfile); whether 0.13 still needs it is unchecked.
 
 No version in `main`'s lockfile changes; the branch adds 390 packages (853 to 1243).
 
@@ -184,9 +216,13 @@ HTML rendered with no Pandoc on `PATH`.
 A plain HTML or Reveal.js export renders in-process (`export::render_in_process`). On an error it falls back to the `quarto` and compute-service cascade. "Run and export" and other formats never render in-process.
 
 - **Output is a folder.** q2 has no `embed-resources`, so the export holds the HTML, its `_files/` scripts, and copies of linked files. It goes to `<id>_html/` or `<id>_revealjs/` in the export folder, and each export replaces the folder. Quarto's export is one file.
+
 - **Vault defaults.** `.katib/quarto.yml` is merged into the staged `_quarto.yml` as project metadata. The note's front matter still wins, as with `--metadata-file`. A `project:` key in the defaults sends the export to Quarto.
+
 - **Lua filters.** A `filters:` line in the front matter or defaults sends the export to Quarto. A crash in a filter would otherwise end the editor.
+
 - **Cancel.** It takes effect once the render ends. `quarto-core`'s cancellation stops only child processes, and an HTML render starts none.
+
 - **Lone quotes.** q2 rejects a `"` with no partner, such as the inch mark `5"`: error `Q-2-11` in prose, an uncoded parse error in a table cell. Pandoc reads it as a literal quote. On a q2 error, katib escapes each quote that q2's parser (`pampa`) locates as `\"` and renders once more. The output matches Pandoc's. Other q2 errors fall back to Quarto, or fail with q2's error if Quarto is not installed.
 
 ### Results: step 5, subprocess side (2026-12-09)
@@ -204,8 +240,11 @@ The resident time runs from change detection to output written, from `-v` log ti
 **Reading.**
 
 - In-process is 11x a fresh process and 5.5x a resident one. The 10x bar holds only against a fresh process.
+
 - All three are under a typing-pause delay of about 300 ms. Linking saves 36-82 ms per render.
+
 - Not timed: `q2 preview` in its default live mode. Its help says it re-renders incrementally and patches only changed parts of the page. The browser may render from the synced project, possibly in wasm; this is inferred from the help text.
+
 - `q2 preview --allow-edit` edits the source from a click in the page. It may already map the page back to the source, which is step 7's case for linking. Unchecked.
 
 **Decision.** This branch keeps testing in-process rendering: steps 4, 6 and 7 go on. A separate branch tests a resident `q2 preview --no-browser` behind katib's WebView, timed from keystroke to page patch. The two are compared on that latency, on source mapping, and on install size: a 178 MB `q2` binary against about 140 MB for katib.
@@ -224,12 +263,20 @@ It is for what live mode cannot draw: a Great Tables table as styled, an interac
 
 Live mode draws a note as q2 reads it (`md::parse_qmd`). Link maintenance and the index keep `pulldown-cmark` (`md::parse`): q2 reads no reference links, and a move must still rewrite them.
 
+- **Scope.** One note at a time: the one live mode shows. The parse runs when the editor draws, and the fixes act on its text. Nothing reads the rest of the vault with q2; the index and link maintenance read every note with `pulldown-cmark`.
+
 - **Blocks.** `pulldown-cmark` splits the note into top-level blocks, with a closed fenced div kept whole. `pampa` reads each block alone, cached by its text. q2's grammar (`tree-sitter-qmd`) was the first splitter, but after a syntax error it reads the rest of the note as one error node or flat tokens. While typing, that is most keystrokes.
+
 - **Errors.** A block `pampa` rejects is drawn as `pulldown-cmark` reads it, and marked unless export's quote escape (step 4) makes it parse. q2 warnings are marked where they point, except raw HTML (`Q-2-9`). Errors are red, warnings amber. The caret's segment shows no marks. Hovering a mark shows q2's message.
+
 - **Fixes.** A mark with a mechanical rewrite offers it: a button in the hover message, `cmd-.` at the caret, and "Fix q2 Marks" in the right-click menu for the whole note. Setext headings become `#` headings, reference links inline links (then unused definitions are deleted), definition lists bullet lists, indented code a fence, and a fence's info words attributes. A setext heading in a quote or list item gets no fix: the rewrite would drop its markers.
+
 - **Callouts.** A `callout-<type>` div draws as a gpui-kit block surface: a tinted box titled with its type, else its `title` attribute or first heading as Quarto does, in the callout's colour. `appearance="minimal"` draws a border only. `collapse` is ignored: live mode has no folded state. Another div draws as a blockquote.
+
 - **Inline syntax.** Attribute spans show their text, styled for `.underline`, `.mark` and the edit marks (`[++ ]`, `[-- ]`, `[!! ]`). Shortcodes draw as code; citations and cross-references draw as written, styled as links. Math, footnotes, super- and subscripts stay as written.
+
 - **Tests.** `katib-editor/src/view/tests.rs` drives the editor in gpui-kit's headless window (`test-support`): clicks, hovers and the text drawn. Colours are not checked.
+
 - **Cost.** On a 7.6 KB note: 0.75 ms mean per keystroke, 1.4 ms worst, against 0.3 ms for `pulldown-cmark` alone. A first read is 32-40 ms. The 34 demo notes read in 80 ms with no marks.
 
 Where q2 and CommonMark differ, live mode now shows q2's reading:
@@ -245,33 +292,31 @@ Where q2 and CommonMark differ, live mode now shows q2's reading:
 
 The table records the q2 commit pinned here; q2 documents these differences in `docs/guides/authoring/migrating-markdown.qmd`. q2 reports nothing for the first three rows, so katib marks them from its CommonMark read. Docx and PDF export still go through Pandoc, which reads every row the CommonMark way.
 
-Live mode needs `pampa` only, not `quarto-core`. It could reach `main` apart from the in-process render.
+Live mode needs `pampa` only, not `quarto-core`.
 
 ### Risks
 
-- q2's `main` changes daily. A pinned commit keeps the branch building; each bump may need fixes.
-- `main` and the branch drift apart. Rebase the branch on `main` often, or move the code behind a cargo feature (below).
+- q2's `main` changes daily. A pinned commit keeps katib building; each bump may need fixes.
+
+- A clean CI build on Linux takes about 26 minutes uncached, for the 390 packages q2 adds.
+
 - Synced Lua filters run inside katib's process. This is the same privilege as a subprocess, but a crash in a filter now ends the editor. In-process export refuses `filters:` (step 4).
+
 - `quarto-core` may start its own async runtime or threads. Keep it off GPUI's executor and the UI thread.
+
 - `BinaryDependencies::discover` looks for Pandoc and other tools. HTML rendered with no Pandoc on `PATH` (steps 1 to 3); other missing tools are unchecked.
 
-### Results that decide
+### Decision (2026-12-10)
 
-Step 5 replaced the first criterion, 10x against a fresh process. The variant is now compared with the resident-process branch on the criteria below. The first two served the preview, which is removed (steps 6 and 7):
+`q2-core` was compared with `q2-proc`, which runs q2 only as a process (`q2 render`, `q2 preview`, `q2 lsp`) and links no q2 crate. The full table is in this file on branch `q2-proc`.
 
-- Latency from a keystroke to the updated preview.
-- Source mapping from the preview to the note (step 7).
-- Install size: katib with `quarto-core` linked, against katib plus the 178 MB `q2` binary.
-- Build time and binary size, against a bar set before the comparison. The bar is not set yet.
+| | In-process (`q2-core`) | Process (`q2-proc`) |
+|-|-|-|
+| Needs installed | nothing for HTML and Reveal.js | the `q2` binary (178 MB), else Quarto |
+| Live mode | callouts and spans, as q2 reads them | CommonMark only |
+| Marks after a keystroke | 0.75 ms, synchronous | 14 ms median |
+| A note with an error | other warnings stay marked | every warning hidden |
+| A q2 crash | ends the editor | restarted on the next edit |
+| Binary, clean release build | 150 MB, 9 min 5 s | 43 MB, 3 min 23 s |
 
-Keep the variant only if it wins on latency or source mapping. Otherwise drop it for the resident process.
-
-### Branch or feature
-
-Alternative: a cargo feature `q2-core` on `main`, off by default, in place of a long-lived branch.
-
-- Feature: no drift, and CI builds both. Its cost: `main`'s `Cargo.lock` holds the git dependency, so every build resolves it, even with the feature off. `make check` must also run with the feature.
-- Branch: `main` is untouched. Its cost: rebasing as both change.
-
-Start on the branch. Move to a feature if the variant survives the comparison above.
-
+In-process won. katib targets non-technical users, who should not have to install q2 or Quarto. It was merged as a plain dependency, not behind a cargo feature: one build, and no second configuration for `make check` and CI.
