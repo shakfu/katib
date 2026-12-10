@@ -438,6 +438,9 @@ impl Katib {
             cx.subscribe_in(&agent, window, |this, _, OpenNote(id), window, cx| {
                 this.open(id, window, cx);
             }),
+            cx.observe_window_appearance(window, |_, window, cx| {
+                crate::appearance::follow(window, cx);
+            }),
         ];
         window.on_window_should_close(cx, {
             let this = cx.weak_entity();

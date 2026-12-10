@@ -2,6 +2,7 @@
 
 mod agent;
 mod app;
+mod appearance;
 mod complete;
 mod compute;
 mod pane;
@@ -46,6 +47,7 @@ fn main() {
     };
     application().with_assets(AppAssets).run(move |cx| {
         init(cx);
+        appearance::init(cx);
         katib_editor::init(cx);
         app::bind_keys(cx);
         app::set_menus(cx);
