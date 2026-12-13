@@ -8,7 +8,7 @@ One cross-platform desktop app with three parts:
 
 - An md/qmd wiki: notes as files, wiki links, backlinks, tasks, search.
 
-- Built-in agent features: the agent panel, ACP agents, `katib mcp`.
+- Built-in agent features: the agent panel, ACP agents, `katib mcp`, and workflows ([workflows.md](workflows.md), proposed).
 
 - Built-in Quarto: q2 renders in-process for live mode and export, with nothing installed.
 
