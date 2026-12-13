@@ -1346,6 +1346,25 @@ mod tests {
     }
 
     #[test]
+    fn q2_leaves_out_a_content_hidden_div() {
+        let (_d, vault, index) = setup(
+            "export-content-hidden",
+            &[(
+                "n.md",
+                "# N\n\nBefore.\n\n::: {.content-hidden}\nSECRET instruction.\n:::\n\nAfter.\n",
+            )],
+        );
+        let staged = stage(&vault, &index, "n").unwrap();
+        let out = render_in_process(&staged, Format::Html, &AtomicBool::new(false)).unwrap();
+        let html = fs::read_to_string(&out).unwrap();
+        assert!(
+            html.contains("Before.") && html.contains("After."),
+            "{html}"
+        );
+        assert!(!html.contains("SECRET"), "{html}");
+    }
+
+    #[test]
     fn q2_renders_a_note_in_process_with_its_files_and_the_vault_defaults() {
         let (_d, vault, index) = setup(
             "export-in-process",

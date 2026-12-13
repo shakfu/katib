@@ -318,6 +318,18 @@ pub fn describe(name: &str, arguments: &str) -> Target {
             note: None,
             detail: field("folder"),
         },
+        "web_search" => Target {
+            note: None,
+            detail: field("query"),
+        },
+        "fetch" => Target {
+            note: None,
+            detail: field("url"),
+        },
+        "save" => Target {
+            note: None,
+            detail: field("name"),
+        },
         _ => Target {
             note: field("note"),
             detail: None,

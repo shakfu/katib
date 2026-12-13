@@ -2,6 +2,8 @@
 //! the vault: keys must not be committed, and each machine keeps its own provider and model.
 //!
 //! - `<provider>.key`: the provider's API key, read when its environment variable is unset.
+//! - `exa.key`, `brave.key`: web search keys for workflow runs, read when `$EXA_API_KEY` or
+//!   `$BRAVE_API_KEY` is unset.
 //! - `agent.json`: the provider last used, and each provider's model and base URL.
 //! - `models-*.json`: `minima-core`'s model list cache.
 
@@ -12,6 +14,10 @@ use std::path::{Path, PathBuf};
 use minima_core::cache::Models;
 use minima_core::provider::{Dialect, registry};
 use serde::{Deserialize, Serialize};
+
+use katib_core::workflow::Role;
+
+use crate::web::{Engine, SearchKey};
 
 /// `dirs::config_dir()/katib`: `~/Library/Application Support/katib` on macOS,
 /// `$XDG_CONFIG_HOME/katib` on Linux, `%APPDATA%\katib` on Windows.
@@ -40,6 +46,19 @@ pub fn key(dir: Option<&Path>, var: &str) -> Option<String> {
     fs::read_to_string(dir?.join(format!("{}.key", provider.id)))
         .ok()
         .and_then(set)
+}
+
+/// The first web search engine with a key: its variable, else its key file in `dir`.
+pub fn search_key(dir: Option<&Path>) -> Option<SearchKey> {
+    let set = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
+    Engine::ALL.into_iter().find_map(|engine| {
+        let key = std::env::var(engine.var()).ok().and_then(set).or_else(|| {
+            fs::read_to_string(dir?.join(engine.file()))
+                .ok()
+                .and_then(set)
+        })?;
+        Some(SearchKey { engine, key })
+    })
 }
 
 /// A provider's model ids, sorted, as `minima-core` last cached them.
@@ -148,6 +167,22 @@ pub struct Memory {
     /// Command lines edited from a preset's, and the custom one.
     #[serde(default)]
     commands: BTreeMap<String, String>,
+    /// Each provider's model for a workflow role (`strong`, `fast`), where one is set.
+    #[serde(default)]
+    roles: BTreeMap<String, BTreeMap<String, String>>,
+    /// The most one workflow run may spend, in USD, whatever its template or caller asks.
+    #[serde(default)]
+    workflow_cap: Option<f64>,
+}
+
+/// The model a workflow role defaults to with `provider`, where katib knows one. Elsewhere the
+/// role takes the provider's chosen model.
+pub fn default_role_model(provider: &str, role: Role) -> Option<&'static str> {
+    match (provider, role) {
+        ("anthropic", Role::Strong) => Some("claude-opus-5-5"),
+        ("anthropic", Role::Fast) => Some("claude-haiku-5-5"),
+        _ => None,
+    }
 }
 
 impl Memory {
@@ -199,6 +234,52 @@ impl Memory {
 
     pub fn model(&self, provider: &str) -> Option<String> {
         self.models.get(provider).cloned()
+    }
+
+    /// The model set for workflow role `role` with `provider`, if one is.
+    pub fn role_model(&self, provider: &str, role: Role) -> Option<&str> {
+        self.roles
+            .get(provider)?
+            .get(role.name())
+            .map(String::as_str)
+    }
+
+    /// The model `role` runs on with `provider`: as set, else its default, else the
+    /// provider's chosen model.
+    pub fn workflow_cap(&self) -> Option<f64> {
+        self.workflow_cap
+    }
+
+    /// Cap each workflow run at `usd`; `None` lifts the cap.
+    pub fn set_workflow_cap(&mut self, dir: Option<&Path>, usd: Option<f64>) {
+        self.workflow_cap = usd;
+        self.store(dir);
+    }
+
+    pub fn role_model_or_default(&self, provider: &str, role: Role) -> Option<String> {
+        self.role_model(provider, role)
+            .or_else(|| default_role_model(provider, role))
+            .map(String::from)
+            .or_else(|| self.model(provider))
+    }
+
+    /// The model for workflow role `role` with `provider`; `None` or blank forgets it.
+    pub fn set_role_model(
+        &mut self,
+        dir: Option<&Path>,
+        provider: &str,
+        role: Role,
+        model: Option<&str>,
+    ) {
+        let roles = self.roles.entry(provider.to_owned()).or_default();
+        match model.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(model) => roles.insert(role.name().to_owned(), model.to_owned()),
+            None => roles.remove(role.name()),
+        };
+        if roles.is_empty() {
+            self.roles.remove(provider);
+        }
+        self.store(dir);
     }
 
     pub fn base_url(&self, provider: &str) -> Option<&str> {
@@ -282,6 +363,60 @@ mod tests {
             assert_eq!(key(Some(&root), "OPENAI_API_KEY"), None, "blank is unset");
         }
         assert_eq!(key(None, "KATIB_TEST_UNSET_VAR"), None);
+    }
+
+    #[test]
+    fn exa_is_searched_before_brave_and_files_answer_when_variables_are_unset() {
+        // The variables may be set on a developer's machine; then the files cannot decide.
+        if std::env::var("EXA_API_KEY").is_ok() || std::env::var("BRAVE_API_KEY").is_ok() {
+            return;
+        }
+        let dir = Scratch::new("katib-agent-search-keys");
+        let root = PathBuf::from(dir.file(""));
+        assert!(search_key(Some(&root)).is_none());
+        fs::write(root.join("brave.key"), "b\n").unwrap();
+        let found = search_key(Some(&root)).unwrap();
+        assert_eq!((found.engine, found.key.as_str()), (Engine::Brave, "b"));
+        fs::write(root.join("exa.key"), " e ").unwrap();
+        let found = search_key(Some(&root)).unwrap();
+        assert_eq!((found.engine, found.key.as_str()), (Engine::Exa, "e"));
+    }
+
+    #[test]
+    fn role_models_round_trip_and_fall_back_to_defaults() {
+        let dir = Scratch::new("katib-agent-roles");
+        let root = PathBuf::from(dir.file(""));
+        let mut memory = Memory::load(Some(&root));
+        let strong = |m: &Memory, p: &str| m.role_model_or_default(p, Role::Strong);
+        assert_eq!(
+            strong(&memory, "anthropic").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(strong(&memory, "ollama"), None);
+        memory.remember(Some(&root), "ollama", "llama4");
+        assert_eq!(strong(&memory, "ollama").as_deref(), Some("llama4"));
+
+        memory.set_role_model(
+            Some(&root),
+            "anthropic",
+            Role::Strong,
+            Some(" claude-sonnet-5-5 "),
+        );
+        let back = Memory::load(Some(&root));
+        assert_eq!(
+            back.role_model("anthropic", Role::Strong),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            back.role_model_or_default("anthropic", Role::Fast)
+                .as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        memory.set_role_model(Some(&root), "anthropic", Role::Strong, Some(""));
+        assert_eq!(
+            Memory::load(Some(&root)).role_model("anthropic", Role::Strong),
+            None
+        );
     }
 
     #[test]

@@ -122,10 +122,12 @@ fn pick_first(cx: &mut App) {
     .detach();
 }
 
-/// `katib mcp <vault>`: the agent's vault tools for an outside agent, over stdio.
+/// `katib mcp <vault>`: the agent's vault tools and `run_workflow` for an outside agent, over
+/// stdio.
 fn mcp(root: &OsString) -> ! {
     let vault = Vault::open(root).unwrap_or_else(|e| fail(e));
-    let tools = katib_agent::VaultTools::open(vault).unwrap_or_else(|e| fail(format!("{e:#}")));
+    let tools =
+        katib_agent::workflow::McpTools::open(vault).unwrap_or_else(|e| fail(format!("{e:#}")));
     let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
     katib_agent::mcp::serve(&tools, stdin, stdout).unwrap_or_else(|e| fail(format!("{e:#}")));
     process::exit(0);

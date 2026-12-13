@@ -104,6 +104,8 @@ Built in Rust on [gpui-kit](https://gpui-kit.com). Runs on macOS, Linux and Wind
 
 - Or run Claude Code, Gemini CLI or another ACP agent there: see [Outside agents in the panel](#outside-agents-in-the-panel-acp).
 
+- **Workflows**: a template note whose `##` sections each open with an instruction in a `::: {.content-hidden}` div, which renders as nothing. "Run workflow..." asks for the template's inputs, its `params:`, creates a run folder whose `README.md` is the filled-in template, and has the built-in agent fill each step unattended. Steps read the vault and the web (Exa or Brave Search: key in `$EXA_API_KEY` or `exa.key`, else `$BRAVE_API_KEY` or `brave.key`) and write only in the run folder. Running a run's README again resumes it. A page step writes one note per page an outline step links, each with a fresh agent on a cheaper model: `models: {steps: strong, pages: fast}`, mapped to models in Settings > Agent > Workflows. "Run settings" in the run dialog changes one run's folder, page limits, models and budget; the status bar shows what the run has spent. `budget: 3` stops a run before it spends more than $3, and Settings caps every run on this machine. Runs go beside the template: `Workflows/research-summarize/README.md` is a template, and `Workflows/research-summarize/261213-rust-async/` a run. Example: `demo/Workflows/research-summarize/`. Design: [docs/dev/workflows.md](docs/dev/workflows.md).
+
 ### Sync
 
 Opt-in per vault. katib commits, fetches, merges and pushes with the `git` binary, so your SSH agent, credential helper and git config apply unchanged.
@@ -150,7 +152,7 @@ backend = "git"   # or "lfs"
 
 ### Outside agents (MCP)
 
-`katib mcp <vault>` serves the built-in agent's tools over MCP's stdio transport: `list`, `read`, `search`, `backlinks`, `write`, `edit`, `move` and `delete`. Replacing or deleting a note requires reading it first, and fails if it changed since. `delete` moves the note to `.katib/trash/`. `move` rewrites links across the vault. For Claude Code:
+`katib mcp <vault>` serves the built-in agent's tools over MCP's stdio transport: `list`, `read`, `search`, `backlinks`, `write`, `edit`, `move` and `delete`, and `run_workflow`, which runs a workflow template with this machine's model and returns the run's README. Replacing or deleting a note requires reading it first, and fails if it changed since. `delete` moves the note to `.katib/trash/`. `move` rewrites links across the vault. For Claude Code:
 
 ```sh
 claude mcp add katib -- katib mcp ~/notes

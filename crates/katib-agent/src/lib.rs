@@ -6,6 +6,8 @@ pub mod machine;
 pub mod mcp;
 mod session;
 mod tools;
+pub mod web;
+pub mod workflow;
 
 pub use minima_core::Cancel;
 pub use session::{Choice, Event, Finish, PermissionOption, Session};

@@ -16,6 +16,7 @@ pub mod tasks;
 #[cfg(test)]
 mod test_dir;
 mod vault;
+pub mod workflow;
 mod write;
 
 pub use index::{

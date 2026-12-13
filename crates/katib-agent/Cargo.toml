@@ -19,6 +19,14 @@ tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
 async-channel = "2"
 # The machine config directory; the version gpui-kit already uses.
 dirs = "6"
+# Web search and fetch for workflow runs; the version and features minima-core builds, plus
+# `query`, opt-in since 0.13.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
+url = "2"
+# Fetched HTML as markdown; the version katib-core uses.
+scraper = "0.26"
+# Today's date for a run started over MCP; the version the window uses.
+jiff = "1"
 
 [dev-dependencies]
 minima-core = { workspace = true, features = ["testing"] }

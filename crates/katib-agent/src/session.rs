@@ -120,15 +120,8 @@ impl Session {
     /// `vault`. A failure arrives as `Event::Failed`.
     pub fn start(vault: Vault, choice: Choice) -> Self {
         Self::spawn(move || async move {
+            let config = resolve(&choice).await?;
             let dir = machine::config_dir();
-            let memory = Memory::load(dir.as_deref());
-            let mut config = request(&choice, &memory, dir.clone())
-                .resolve(|var| machine::key(dir.as_deref(), var), |p| memory.model(p))
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(listing) = price::lookup(&config, false).await {
-                listing.apply(&mut config);
-            }
             let http = Http::new().map_err(|e| format!("{e:#}"))?;
             let system = match &choice.extra {
                 Some(extra) => format!("{SYSTEM}\n\n{extra}"),
@@ -222,6 +215,21 @@ impl Drop for Session {
         self.stop.cancel();
         self.prompts.close();
     }
+}
+
+/// The config `choice` resolves to with this machine's keys and memory, priced when a price
+/// list knows the model.
+pub(crate) async fn resolve(choice: &Choice) -> Result<Config, String> {
+    let dir = machine::config_dir();
+    let memory = Memory::load(dir.as_deref());
+    let mut config = request(choice, &memory, dir.clone())
+        .resolve(|var| machine::key(dir.as_deref(), var), |p| memory.model(p))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(listing) = price::lookup(&config, false).await {
+        listing.apply(&mut config);
+    }
+    Ok(config)
 }
 
 fn agent(

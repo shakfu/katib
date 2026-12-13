@@ -48,6 +48,7 @@ mod sidebar;
 mod sync;
 mod tabs;
 mod tasks;
+mod workflow;
 
 const CONTEXT: &str = "Katib";
 
@@ -75,6 +76,7 @@ actions!(
         PruneAttachments,
         ExportNote,
         RunAndExportNote,
+        RunWorkflow,
         PreviewNote,
         ExportForGithub,
         ExportGithubWiki,
@@ -174,6 +176,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Preview in Browser", PreviewNote),
             MenuItem::action("Export...", ExportNote),
             MenuItem::action("Run and Export...", RunAndExportNote),
+            MenuItem::separator(),
+            MenuItem::action("Run Workflow...", RunWorkflow),
         ]),
         Menu::new("Vault").items([
             MenuItem::action("Tasks...", OpenTasks),
@@ -295,6 +299,7 @@ fn commands(note_open: bool) -> Vec<(&'static str, IconName, Box<dyn Action>)> {
                 IconName::ExternalLink,
                 Box::new(RunAndExportNote),
             ),
+            ("Run workflow...", IconName::Play, Box::new(RunWorkflow)),
             ("Save", IconName::Check, Box::new(Save)),
             ("Close tab", IconName::Close, Box::new(CloseTab)),
             ("Edit tags...", IconName::Star, Box::new(EditTags)),
@@ -386,6 +391,7 @@ pub struct Katib {
     tasks: Vec<katib_core::TaskRow>,
     tasks_show_done: bool,
     exporting: Option<export::Exporting>,
+    running: Option<workflow::Running>,
     previewing: Option<preview::Previewing>,
     /// The active note's tags.
     note_tags: Vec<String>,
@@ -494,6 +500,7 @@ impl Katib {
             tasks: Vec::new(),
             tasks_show_done: false,
             exporting: None,
+            running: None,
             previewing: None,
             note_tags: Vec::new(),
             settings_error: None,
@@ -1027,6 +1034,7 @@ impl Katib {
             .on_action(
                 cx.listener(|this, _: &RunAndExportNote, w, cx| this.prompt_export(true, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &RunWorkflow, w, cx| this.run_workflow(w, cx)))
             .on_action(cx.listener(|this, _: &ExportForGithub, w, cx| {
                 this.export_github(github::Style::Repository, w, cx)
             }))

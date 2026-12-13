@@ -216,6 +216,61 @@ pub fn fix_all(source: &str) -> String {
     text
 }
 
+/// The byte ranges of `source`'s `::: {.content-hidden}` divs, each from its opening fence
+/// to the end of its closing one. Quarto leaves them out of every render. Fences are read
+/// line by line, as Pandoc reads them; a fence inside a fenced code block is code.
+pub fn hidden_divs(source: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    // Each open div: its start, and whether it is hidden.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    let mut code: Option<&str> = None;
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let text = line.trim_end();
+        let bare = text.trim_start();
+        if let Some(fence) = code {
+            if bare.starts_with(fence)
+                && bare
+                    .trim_start_matches(fence.chars().next().unwrap())
+                    .trim()
+                    .is_empty()
+            {
+                code = None;
+            }
+            continue;
+        }
+        if bare.starts_with("```") || bare.starts_with("~~~") {
+            let c = bare.chars().next().unwrap();
+            let n = bare.chars().take_while(|&x| x == c).count();
+            code = Some(&bare[..n]);
+            continue;
+        }
+        let colons = text.chars().take_while(|&c| c == ':').count();
+        if colons < 3 {
+            continue;
+        }
+        let attrs = text[colons..].trim().trim_end_matches(':').trim();
+        if attrs.is_empty() {
+            if let Some((from, hidden)) = open.pop()
+                && hidden
+            {
+                out.push(from..start + text.len());
+            }
+        } else {
+            let hidden = attrs
+                .trim_start_matches('{')
+                .trim_end_matches('}')
+                .split_whitespace()
+                .any(|a| a == ".content-hidden" || a == "content-hidden");
+            open.push((start, hidden));
+        }
+    }
+    out.sort_by_key(|r| r.start);
+    out
+}
+
 /// Parse `source` into its top-level blocks, as q2 reads it (`qmd`).
 pub fn parse_qmd(source: &str) -> Parsed {
     qmd::parse(source)
@@ -441,6 +496,21 @@ fn trim_end(source: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_divs_are_found_by_their_fences_but_not_in_code() {
+        let text = "a\n\n::: {.content-hidden}\nSay [[x]].\n\n::: note\ninner\n:::\n:::\n\n\
+            ```\n::: content-hidden\n```\n\n:::: {.callout-note .content-hidden}\nb\n::::\n\n\
+            ::: {.callout-note}\nshown\n:::\n";
+        let found: Vec<&str> = hidden_divs(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(
+            found,
+            [
+                "::: {.content-hidden}\nSay [[x]].\n\n::: note\ninner\n:::\n:::",
+                ":::: {.callout-note .content-hidden}\nb\n::::",
+            ]
+        );
+    }
 
     fn shape(nodes: &[Node], source: &str) -> Vec<String> {
         nodes

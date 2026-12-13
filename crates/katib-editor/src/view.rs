@@ -34,7 +34,11 @@ use katib_core::{
     md,
 };
 
-use crate::{Document, Projection, project::CALLOUTS, reproject};
+use crate::{
+    Document, Projection,
+    project::{CALLOUTS, COMMENT, HIDDEN, WORKFLOW},
+    reproject,
+};
 
 /// How blocks draw: a link click only places the caret, and callouts are boxes.
 fn render_context(cx: &App) -> RenderContext {
@@ -61,6 +65,27 @@ fn render_context(cx: &App) -> RenderContext {
                     .font_weight(FontWeight::SEMIBOLD)
             });
     }
+    callouts = callouts
+        .block_surface(COMMENT, |_, cx| {
+            div().text_color(cx.theme().muted_foreground)
+        })
+        .block_surface(WORKFLOW, |_, cx| {
+            v_flex()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().muted)
+                .text_color(cx.theme().muted_foreground)
+        })
+        .block_surface(HIDDEN, |_, cx| {
+            v_flex()
+                .gap_1()
+                .px_3()
+                .border_l_2()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().muted_foreground)
+        });
     RenderContext::from_app(cx)
         .on_link_click(|_, _, _, _| {})
         .with_markdown_extensions(Arc::new(callouts))

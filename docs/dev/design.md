@@ -317,7 +317,9 @@ Daily notes are `<journal folder>/<YYYY-MM-DD>.md`, `journal/` by default; cmd-s
 
 - An outside agent runs over ACP in the vault folder. katib answers its file requests inside the vault only and offers it `katib mcp`. Its own tools can reach outside the vault; the panel says so.
 
-- `katib mcp` serves the same tools to agents outside the window. It writes files but does not commit; the window's sync does.
+- `katib mcp` serves the same tools to agents outside the window, and `run_workflow`. It writes files but does not commit; the window's sync does.
+
+- Workflows (docs/dev/workflows.md) run each step on a fresh built-in agent, whose writes stay in the run folder.
 
 - "Ask agent about selection" quotes the selection into the input, headed by note id and line numbers, and leaves sending to the user. Over sending it as the prompt: a quote alone asks nothing. Raw mode keeps gpui-kit's right-click menu, which can only be replaced whole, so there the command is a key and a menu item.
 

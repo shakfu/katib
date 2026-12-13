@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use katib_agent::machine;
 use katib_core::config::{Backend, Config, JOURNAL};
+use katib_core::workflow::Role;
 
 use super::{Katib, sync::SyncState};
 use crate::appearance::{self, Appearance, Mode};
@@ -49,7 +50,13 @@ pub(super) struct AgentFields {
     command: Entity<InputState>,
     /// Why the typed command was refused.
     command_note: Option<String>,
-    _subscriptions: [Subscription; 4],
+    /// The workflow role models, for the chosen provider.
+    strong: Entity<InputState>,
+    fast: Entity<InputState>,
+    /// The most one workflow run may spend, and why a typed cap was refused.
+    cap: Entity<InputState>,
+    cap_note: Option<String>,
+    _subscriptions: [Subscription; 7],
 }
 
 impl Katib {
@@ -102,6 +109,18 @@ impl Katib {
             .as_deref()
             .map(|id| memory.command(id))
             .unwrap_or_default();
+        let roles = [Role::Strong, Role::Fast].map(|role| {
+            let set = provider.as_deref().and_then(|p| memory.role_model(p, role));
+            let default = provider
+                .as_deref()
+                .and_then(|p| machine::default_role_model(p, role))
+                .unwrap_or("the provider's model");
+            (set.unwrap_or_default().to_owned(), default)
+        });
+        let cap = memory
+            .workflow_cap()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
         let preset = katib_agent::acp::PRESETS
             .iter()
             .find(|p| Some(p.id) == outside.as_deref())
@@ -118,6 +137,13 @@ impl Katib {
             s.set_placeholder(preset, window, cx);
         });
         fields.command_note = None;
+        fields.cap.update(cx, |s, cx| s.set_value(cap, window, cx));
+        for (input, (set, default)) in [&fields.strong, &fields.fast].into_iter().zip(roles) {
+            input.update(cx, |s, cx| {
+                s.set_value(set, window, cx);
+                s.set_placeholder(default, window, cx);
+            });
+        }
         let dir = machine::config_dir();
         let list = provider
             .as_deref()
@@ -275,7 +301,39 @@ fn agent_fields(window: &mut Window, cx: &mut Context<Katib>) -> AgentFields {
             }
         },
     );
+    let role_input = |role: Role, window: &mut Window, cx: &mut Context<Katib>| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let typed = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let model = input.read(cx).value();
+                    this.agent
+                        .update(cx, |a, _| a.choose_role_model(role, &model));
+                }
+            },
+        );
+        (input, typed)
+    };
+    let (strong, typed_strong) = role_input(Role::Strong, window, cx);
+    let (fast, typed_fast) = role_input(Role::Fast, window, cx);
+    let cap = cx.new(|cx| InputState::new(window, cx).placeholder("None"));
+    let typed_cap = cx.subscribe_in(&cap, window, |this, input, event: &InputEvent, _, cx| {
+        if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            let text = input.read(cx).value();
+            let result = this.agent.update(cx, |a, _| a.choose_workflow_cap(&text));
+            if let Some(fields) = this.agent_fields.as_mut() {
+                fields.cap_note = result.err().map(|e| format!("Not applied: {e}"));
+            }
+            cx.notify();
+        }
+    });
     AgentFields {
+        strong,
+        fast,
+        cap,
+        cap_note: None,
         models,
         model,
         base_url,
@@ -284,7 +342,15 @@ fn agent_fields(window: &mut Window, cx: &mut Context<Katib>) -> AgentFields {
         note: None,
         command,
         command_note: None,
-        _subscriptions: [picked, typed, url, typed_command],
+        _subscriptions: [
+            picked,
+            typed,
+            url,
+            typed_command,
+            typed_strong,
+            typed_fast,
+            typed_cap,
+        ],
     }
 }
 
@@ -748,7 +814,10 @@ fn agent_page(this: &Entity<Katib>, handle: AnyWindowHandle, field: ModelField) 
                      `katib mcp`. A change starts a new conversation.",
                     )
             }));
-        return SettingPage::new("Agent").icon(IconName::Bot).group(group);
+        return SettingPage::new("Agent")
+            .icon(IconName::Bot)
+            .group(group)
+            .group(workflow_group(this));
     }
     let group = SettingGroup::new().title("Provider").item(
         SettingItem::new("Provider", provider).description(
@@ -777,6 +846,87 @@ fn agent_page(this: &Entity<Katib>, handle: AnyWindowHandle, field: ModelField) 
         .icon(IconName::Bot)
         .group(agent_group)
         .group(group)
+        .group(workflow_group(this))
+}
+
+/// Workflow runs: the model of each role, and which web search key is found
+/// (docs/dev/workflows.md).
+fn workflow_group(this: &Entity<Katib>) -> SettingGroup {
+    let input = |pick: fn(&AgentFields) -> &Entity<InputState>| {
+        let this = this.clone();
+        SettingField::render(move |_, _, cx| {
+            let Some(fields) = &this.read(cx).agent_fields else {
+                return div().into_any_element();
+            };
+            Input::new(pick(fields))
+                .small()
+                .w(px(320.))
+                .into_any_element()
+        })
+    };
+    SettingGroup::new()
+        .title("Workflows")
+        .item(
+            SettingItem::new("Strong model", input(|f| &f.strong)).description(
+                "Runs the steps that plan and sum up, for the chosen provider. Empty: the \
+                 default, shown greyed.",
+            ),
+        )
+        .item(
+            SettingItem::new("Fast model", input(|f| &f.fast))
+                .description("Writes each page of a page step. Empty: the default, shown greyed."),
+        )
+        .item(
+            SettingItem::new("Budget cap", input(|f| &f.cap)).description(
+                "The most one run may spend, in USD, whatever its template or caller asks. \
+                 Empty: no cap. A capped run needs models with a listed price.",
+            ),
+        )
+        .item(SettingItem::render({
+            let this = this.clone();
+            move |_, _, cx| {
+                let note = this
+                    .read(cx)
+                    .agent_fields
+                    .as_ref()
+                    .and_then(|f| f.cap_note.clone());
+                div().text_sm().text_color(cx.theme().danger).children(note)
+            }
+        }))
+        .item(
+            SettingItem::new(
+                "Web search",
+                SettingField::render(|_, _, _| div().text_sm().child(search_key_status())),
+            )
+            .description(
+                "Workflow steps search the web with Exa, else Brave Search: the first whose \
+                 key is found. They run on the built-in agent's provider.",
+            ),
+        )
+}
+
+/// Which search engine's key is found, and where katib looks. Never the key itself.
+fn search_key_status() -> String {
+    let dir = machine::config_dir();
+    let folder = dir.as_ref().map_or_else(
+        || "katib's config folder".into(),
+        |d| d.display().to_string(),
+    );
+    match machine::search_key(dir.as_deref()) {
+        Some(found) => {
+            let e = found.engine;
+            format!(
+                "{}: key found, in ${} or {folder}/{}.",
+                e.name(),
+                e.var(),
+                e.file()
+            )
+        }
+        None => format!(
+            "No key found. Set $EXA_API_KEY or $BRAVE_API_KEY, or save the key as exa.key or \
+             brave.key in {folder}."
+        ),
+    }
 }
 
 /// Whether the chosen provider's key is found, and where katib looks. Never the key itself.

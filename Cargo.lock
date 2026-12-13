@@ -5433,12 +5433,16 @@ dependencies = [
  "async-channel",
  "dirs 6.0.0",
  "futures-util",
+ "jiff 1.0.2",
  "katib-core",
  "minima-core",
+ "reqwest",
  "schemars",
+ "scraper",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -5459,6 +5463,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-qmd",
  "url",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -9289,6 +9294,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

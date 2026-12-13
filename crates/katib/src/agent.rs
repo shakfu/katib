@@ -15,6 +15,7 @@ use katib_agent::acp::{self, McpServer};
 use katib_agent::machine::{self, Memory};
 use katib_agent::{Cancel, Choice, Event, Finish, PermissionOption, Session};
 use katib_core::Vault;
+use katib_core::workflow::Role;
 
 /// One entry of the transcript.
 enum Row {
@@ -160,6 +161,36 @@ impl AgentPanel {
     /// Re-read the choice, which a session updates once a turn streams.
     pub fn reload_memory(&mut self) {
         self.memory = Memory::load(machine::config_dir().as_deref());
+    }
+
+    /// Cap each workflow run at `text` dollars; blank lifts the cap. Refuses what is not an
+    /// amount.
+    pub fn choose_workflow_cap(&mut self, text: &str) -> Result<(), String> {
+        let text = text.trim().trim_start_matches('$');
+        let cap = match text.is_empty() {
+            true => None,
+            false => match text.parse::<f64>() {
+                Ok(usd) if katib_core::workflow::BUDGET.contains(&usd) => Some(usd),
+                _ => {
+                    let (low, high) = katib_core::workflow::BUDGET.into_inner();
+                    return Err(format!("a cap is a number of dollars from {low} to {high}"));
+                }
+            },
+        };
+        let dir = machine::config_dir();
+        self.memory.set_workflow_cap(dir.as_deref(), cap);
+        Ok(())
+    }
+
+    /// Run workflow role `role` on `model` with the chosen provider; blank is the default.
+    /// Workflow runs read it when they start, so the conversation goes on.
+    pub fn choose_role_model(&mut self, role: Role, model: &str) {
+        let Some(provider) = self.memory.provider().map(String::from) else {
+            return;
+        };
+        let dir = machine::config_dir();
+        self.memory
+            .set_role_model(dir.as_deref(), &provider, role, Some(model));
     }
 
     /// Start with `provider` from now on; `None` takes the first provider with a key.

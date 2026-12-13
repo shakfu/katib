@@ -23,6 +23,52 @@ use katib_core::md::{self, Align, Kind, Node};
 /// Quarto's callout types: a fenced div of class `callout-<type>` draws as a box.
 pub const CALLOUTS: [&str; 5] = ["note", "tip", "warning", "important", "caution"];
 
+/// The surface an HTML comment block draws in.
+pub const COMMENT: &str = "comment";
+
+/// The byte ranges of `text`'s workflow placeholders: `<% name %>`, a name of letters,
+/// digits, `_` or `-`.
+fn placeholders(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = text[from..].find("<%").map(|i| from + i) {
+        let Some(close) = text[open + 2..].find("%>").map(|i| open + 2 + i) else {
+            break;
+        };
+        let name = text[open + 2..close].trim();
+        let ok = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        if ok {
+            out.push(open..close + 2);
+            from = close + 2;
+        } else {
+            from = open + 2;
+        }
+    }
+    out
+}
+
+/// The surface a workflow template's or run's front matter summary draws in.
+pub const WORKFLOW: &str = "workflow-summary";
+
+/// The class, and surface, of a div Quarto leaves out of every render.
+pub const HIDDEN: &str = "content-hidden";
+
+/// Whether the segment at `source` is one HTML comment block.
+fn is_comment(text: &str, source: &Range<usize>, nodes: &[&Node]) -> bool {
+    let body = text[source.clone()].trim();
+    matches!(
+        nodes,
+        [Node {
+            kind: Kind::Other,
+            ..
+        }]
+    ) && body.starts_with("<!--")
+        && body.ends_with("-->")
+}
+
 /// Where one keyed leaf's bytes come from in the source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeafMap {
@@ -163,8 +209,28 @@ pub fn reproject(
         let formatted = if active || nodes.is_empty() {
             None
         } else if front_matter {
-            // Hidden until the caret enters it; Up on the first line reaches offset 0.
-            Some(Vec::new())
+            // Hidden until the caret enters it; Up on the first line reaches offset 0. A
+            // workflow template's or run's shows a summary, which stands for it as a cell's
+            // output does for its cell.
+            match katib_core::workflow::summary(text) {
+                None => Some(Vec::new()),
+                Some(summary) => {
+                    let mut cx = Cx {
+                        text,
+                        keys: &mut keys,
+                        leaves: &mut out.leaves,
+                        outputs: &mut out.outputs,
+                        reuse: &reuse,
+                        reused: &mut out.reused,
+                    };
+                    let children = cx.outputs(&[Output::Markdown(summary)], &source);
+                    Some(vec![BlockNode::Surface {
+                        name: WORKFLOW.into(),
+                        children,
+                        span: None,
+                    }])
+                }
+            }
         } else {
             let mut cx = Cx {
                 text,
@@ -209,9 +275,18 @@ pub fn reproject(
                 let code = info.and_then(|info| {
                     raw_code(text, source.clone(), info, &mut keys, &mut out.leaves)
                 });
-                let blocks = code.unwrap_or_else(|| {
+                let mut blocks = code.unwrap_or_else(|| {
                     raw_lines(text, source.clone(), heading, &mut keys, &mut out.leaves)
                 });
+                // An HTML comment is notes for the writer or an agent, not the document: its
+                // source stays, drawn muted.
+                if is_comment(text, &source, &nodes) {
+                    blocks = vec![BlockNode::Surface {
+                        name: COMMENT.into(),
+                        children: blocks,
+                        span: None,
+                    }];
+                }
                 (blocks, true)
             }
         };
@@ -494,6 +569,14 @@ impl Cx<'_> {
                     span: None,
                 }
             }
+            // Left out of every render, such as a workflow step's instruction: formatted, muted.
+            Kind::Div { classes, .. } if classes.iter().any(|c| c == HIDDEN) => {
+                BlockNode::Surface {
+                    name: HIDDEN.into(),
+                    children: blocks(self)?,
+                    span: None,
+                }
+            }
             // Another fenced div: set off as a quote is.
             Kind::Blockquote | Kind::Div { .. } => BlockNode::Blockquote {
                 children: blocks(self)?,
@@ -700,7 +783,7 @@ impl Cx<'_> {
         let src = node.range.clone();
         let source = &self.text[src.clone()];
         match &node.kind {
-            Kind::Text(value) => self.text_with_links(value, src, mark, out),
+            Kind::Text(value) => self.text_with_placeholders(value, src, mark, out),
             Kind::Strong => self.children(&node.children, &mark.clone().bold(), out),
             Kind::Emphasis => self.children(&node.children, &mark.clone().italic(), out),
             Kind::Strikethrough => {
@@ -734,6 +817,37 @@ impl Cx<'_> {
     fn children(&mut self, children: &[Node], mark: &TextMark, out: &mut Inline) {
         for child in children {
             self.inline(child, mark, out);
+        }
+    }
+
+    /// A text node, with each workflow placeholder (`<% name %>`) set off. Text with escapes
+    /// (`value` unlike its source) is not split, so leaves keep mapping to the source.
+    fn text_with_placeholders(
+        &mut self,
+        value: &str,
+        src: Range<usize>,
+        mark: &TextMark,
+        out: &mut Inline,
+    ) {
+        let slice = &self.text[src.clone()];
+        let spans = placeholders(slice);
+        if spans.is_empty() || value != slice {
+            return self.text_with_links(value, src, mark, out);
+        }
+        // Translucent blue: apart from the green of a highlight and the amber of a warning.
+        let set_off = mark.clone().highlight(hsla(210. / 360., 0.7, 0.5, 0.18));
+        let mut at = 0;
+        for span in spans {
+            if at < span.start {
+                let part = src.start + at..src.start + span.start;
+                self.text_with_links(&slice[at..span.start], part, mark, out);
+            }
+            let text = &slice[span.clone()];
+            push(out, text, text, src.start + span.start, &set_off);
+            at = span.end;
+        }
+        if at < slice.len() {
+            self.text_with_links(&slice[at..], src.start + at..src.end, mark, out);
         }
     }
 
@@ -986,6 +1100,106 @@ mod tests {
         let p = project(text, Some(0));
         assert!(p.segments.last().unwrap().raw);
         assert_eq!(p.segments.last().unwrap().blocks.len(), 3);
+    }
+
+    #[test]
+    fn the_demo_workflow_template_draws_without_issues() {
+        // Its placeholders and instruction divs must stay readable to q2.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../demo/Workflows/research-summarize/README.md"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let p = project(&text, None);
+        assert!(p.issues.is_empty(), "{:?}", p.issues);
+        let hidden = p
+            .segments
+            .iter()
+            .filter(|s| matches!(s.blocks.as_slice(), [BlockNode::Surface { name, .. }] if name.as_ref() == HIDDEN))
+            .count();
+        assert_eq!(hidden, 4);
+    }
+
+    #[test]
+    fn a_workflow_s_front_matter_draws_as_its_summary_and_leads_to_its_source() {
+        let text = "---\nparams: {topic: ~}\nworkflow: {budget: 2}\n---\n\n## A\n\n\
+                    ::: {.content-hidden}\nDo <% topic %>.\n:::\n";
+        let p = project(text, Some(text.len()));
+        let front = &p.segments[0];
+        let [BlockNode::Surface { name, .. }] = front.blocks.as_slice() else {
+            panic!("a summary: {:?}", front.blocks)
+        };
+        assert_eq!(name.as_ref(), WORKFLOW);
+        // Its leaves show no source; each stands for the front matter.
+        let summary: Vec<&LeafMap> = p
+            .leaves
+            .iter()
+            .filter(|l| p.outputs.contains(&l.key))
+            .collect();
+        assert!(!summary.is_empty());
+        assert!(
+            summary
+                .iter()
+                .all(|l| l.source == front.source && l.pieces.is_empty())
+        );
+        // Another note's front matter stays hidden.
+        let plain = project("---\ntitle: x\n---\n\nText\n", Some(22));
+        assert!(plain.segments[0].blocks.is_empty());
+    }
+
+    #[test]
+    fn placeholders_are_set_off_and_keep_their_source() {
+        assert_eq!(
+            placeholders("a <% x %> b <%y%> <% two words %> <% z"),
+            [2..9, 12..17]
+        );
+        let text = "x\n\nPlan <% topic %> with [[a|b]].\n";
+        let p = project(text, Some(0));
+        // The placeholder's bytes still map back to the source.
+        let at = text.find("<%").unwrap();
+        let para = p.leaves.iter().find(|l| l.source.contains(&at)).unwrap();
+        assert_eq!(para.to_source(para.to_leaf(at).unwrap()), at);
+        let segment = p.segments.iter().find(|s| s.source.contains(&at)).unwrap();
+        let drawn = format!("{:?}", segment.blocks);
+        assert!(drawn.contains("highlight: Some"), "{drawn}");
+    }
+
+    #[test]
+    fn a_hidden_div_is_formatted_in_its_own_surface() {
+        let text = "x\n\n::: {.content-hidden}\nPlan **it**.\n:::\n";
+        let p = project(text, Some(0));
+        let div = p
+            .segments
+            .iter()
+            .find(|s| text[s.source.clone()].starts_with(":::"))
+            .unwrap();
+        assert!(!div.raw);
+        let [BlockNode::Surface { name, .. }] = div.blocks.as_slice() else {
+            panic!("a surface: {:?}", div.blocks)
+        };
+        assert_eq!(name.as_ref(), HIDDEN);
+    }
+
+    #[test]
+    fn a_comment_stays_source_in_a_muted_surface() {
+        let text = "x\n\n<!-- Plan [[a|b]].\nTwo lines. -->\n\n<div>";
+        let p = project(text, Some(0));
+        let comment = &p.segments[2];
+        assert!(comment.raw);
+        let [BlockNode::Surface { name, children, .. }] = comment.blocks.as_slice() else {
+            panic!("a surface: {:?}", comment.blocks)
+        };
+        assert_eq!(name.as_ref(), COMMENT);
+        assert_eq!(children.len(), 2);
+        // Its leaves are still the source, line by line.
+        let lines: Vec<_> = p.leaves.iter().map(|l| &text[l.source.clone()]).collect();
+        assert!(lines.contains(&"<!-- Plan [[a|b]]."), "{lines:?}");
+        // Other raw HTML is not a comment.
+        let div = p.segments.last().unwrap();
+        assert!(!matches!(
+            div.blocks.as_slice(),
+            [BlockNode::Surface { .. }]
+        ));
     }
 
     #[test]

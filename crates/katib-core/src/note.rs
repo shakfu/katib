@@ -84,6 +84,14 @@ pub fn parse(source: &str) -> Note {
         note.heading_title = note.front.title.clone();
     }
     walk(&nodes, source, false, &mut note);
+    // A hidden div is left out of every render, so it is no part of the note: a workflow
+    // step's instruction, whose example links name no note.
+    let hidden = md::hidden_divs(source);
+    if !hidden.is_empty() {
+        let shown = |r: &Range<usize>| !hidden.iter().any(|h| h.start <= r.start && r.end <= h.end);
+        note.links.retain(|l| shown(&l.range));
+        note.items.retain(|i| shown(&(i.marker..i.marker)));
+    }
     note.links.sort_by_key(|l| l.range.start);
     note
 }
@@ -398,6 +406,16 @@ fn wiki_links(text: &str, offset: usize, out: &mut Vec<Link>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_div_holds_no_links_or_tasks() {
+        let note = parse(
+            "See [[a]].\n\n::: {.content-hidden}\nLink [[slug|Title]].\n\n- [ ] not a task\n:::\n\n- [ ] a task\n",
+        );
+        let targets: Vec<&str> = note.links.iter().map(|l| l.target.as_str()).collect();
+        assert_eq!(targets, ["a"]);
+        assert_eq!(note.items.len(), 1);
+    }
 
     fn link(
         kind: LinkKind,

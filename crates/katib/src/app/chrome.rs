@@ -195,6 +195,12 @@ impl Katib {
                                 Box::new(RunAndExportNote),
                                 !note_open,
                             )
+                            .menu_with_icon_and_disabled(
+                                "Run workflow...",
+                                IconName::Play,
+                                Box::new(RunWorkflow),
+                                !note_open,
+                            )
                     }),
             );
         h_flex()
@@ -430,6 +436,7 @@ impl Katib {
             }
         }
         let export = self.export_status(cx);
+        let workflow = self.workflow_status(cx);
         // Search, backlinks and the tree are stale while the index fails.
         let index_error = self.index_error.clone().map(|e| {
             div()
@@ -439,6 +446,7 @@ impl Katib {
         bar.when(self.syncing, |b| b.right("indexing"))
             .when_some(index_error, |b, e| b.right(e))
             .when_some(export, |b, e| b.right(e))
+            .when_some(workflow, |b, w| b.right(w))
             .right(sync)
     }
 }
