@@ -302,3 +302,13 @@ fn fixes_apply_at_the_caret_and_to_the_whole_note(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-z"));
     assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), fixed);
 }
+
+#[test]
+fn an_owner_command_shows_by_selection_or_by_the_note_s_text() {
+    use super::MenuWhen;
+    assert_eq!(MenuWhen::Selection.disabled("", false), Some(true));
+    assert_eq!(MenuWhen::Selection.disabled("", true), Some(false));
+    let workflow = MenuWhen::Text(|t| t.starts_with("---"));
+    assert_eq!(workflow.disabled("---\n", false), Some(false));
+    assert_eq!(workflow.disabled("# Note\n", true), None);
+}

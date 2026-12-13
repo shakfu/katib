@@ -82,7 +82,7 @@ Write "<% page %>": <% scope %>. About <% words %> words.
 
 ## 3. A run
 
-"Run workflow..." (palette, Note menu) on a template, or the `run_workflow` tool of `katib mcp`:
+"Run workflow..." (palette, Note menu, right-click menu) on a template, or the `run_workflow` tool of `katib mcp`:
 
 1. Ask for the inputs, defaults filled in. Refuse a required one left empty. "Run settings", folded by default, changes this run's folder, page limits and models (section 3.1).
 

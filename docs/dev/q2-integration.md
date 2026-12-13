@@ -269,7 +269,7 @@ Live mode draws a note as q2 reads it (`md::parse_qmd`). Link maintenance and th
 
 - **Errors.** A block `pampa` rejects is drawn as `pulldown-cmark` reads it, and marked unless export's quote escape (step 4) makes it parse. q2 warnings are marked where they point, except raw HTML (`Q-2-9`). Errors are red, warnings amber. The caret's segment shows no marks. Hovering a mark shows q2's message.
 
-- **Fixes.** A mark with a mechanical rewrite offers it: a button in the hover message, `cmd-.` at the caret, and "Fix q2 Marks" in the right-click menu for the whole note. Setext headings become `#` headings, reference links inline links (then unused definitions are deleted), definition lists bullet lists, indented code a fence, and a fence's info words attributes. A setext heading in a quote or list item gets no fix: the rewrite would drop its markers.
+- **Fixes.** A mark with a mechanical rewrite offers it: a button in the hover message, `cmd-.` at the caret, and "Apply q2 reformat" in the right-click menu for the whole note. Setext headings become `#` headings, reference links inline links (then unused definitions are deleted), definition lists bullet lists, indented code a fence, and a fence's info words attributes. A setext heading in a quote or list item gets no fix: the rewrite would drop its markers.
 
 - **Callouts.** A `callout-<type>` div draws as a gpui-kit block surface: a tinted box titled with its type, else its `title` attribute or first heading as Quarto does, in the callout's colour. `appearance="minimal"` draws a border only. `collapse` is ignored: live mode has no folded state. Another div draws as a blockquote.
 

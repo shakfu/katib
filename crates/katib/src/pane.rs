@@ -22,7 +22,7 @@ use katib_core::{
     Entry, Index, Link, SaveError, Vault, attach, autosave_due, compute, config::Config,
     save_guarded,
 };
-use katib_editor::{EditorEvent, LiveEditor};
+use katib_editor::{EditorEvent, LiveEditor, MenuWhen};
 
 use crate::compute::Service;
 
@@ -103,10 +103,18 @@ impl NotePane {
             let mut editor = LiveEditor::new(text.clone(), window, cx);
             editor.set_note(vault.root().to_owned(), entry.id.clone(), cx);
             editor.set_completer(crate::complete::completer(index.clone()));
-            editor.set_menu_actions(vec![(
-                "Ask agent about selection".into(),
-                Box::new(crate::app::AskAgent),
-            )]);
+            editor.set_menu_actions(vec![
+                (
+                    "Ask agent about selection".into(),
+                    Box::new(crate::app::AskAgent),
+                    MenuWhen::Selection,
+                ),
+                (
+                    "Run workflow".into(),
+                    Box::new(crate::app::RunWorkflow),
+                    MenuWhen::Text(|text| katib_core::workflow::summary(text).is_some()),
+                ),
+            ]);
             editor
         });
         let raw = cx.new(|cx| {

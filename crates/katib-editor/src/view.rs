@@ -328,7 +328,7 @@ pub struct LiveEditor {
     completion: Option<Completion>,
     find: Option<Find>,
     /// The owner's commands, after cut, copy and paste in the right-click menu.
-    menu_actions: Rc<Vec<(SharedString, Box<dyn Action>)>>,
+    menu_actions: Rc<Vec<MenuAction>>,
     /// The caret from the last prepaint, in window coordinates; anchors the menu.
     caret: Option<Bounds<Pixels>>,
     /// The q2 issue under the pointer, and where the pointer entered it.
@@ -503,7 +503,7 @@ impl LiveEditor {
 
     /// Add the owner's commands to the right-click menu. They are dispatched from the editor,
     /// so the owner's handlers above it receive them.
-    pub fn set_menu_actions(&mut self, actions: Vec<(SharedString, Box<dyn Action>)>) {
+    pub fn set_menu_actions(&mut self, actions: Vec<MenuAction>) {
         self.menu_actions = Rc::new(actions);
     }
 
@@ -1235,6 +1235,7 @@ impl Render for LiveEditor {
         let issue = self.issue_popover(cx);
         let find_bar = self.find_bar(cx);
         let (focus, actions) = (self.focus.clone(), self.menu_actions.clone());
+        let editor = cx.entity().downgrade();
         let has_selection = !self.doc.selection().is_empty();
         let theme = cx.theme();
 
@@ -1450,28 +1451,57 @@ impl Render for LiveEditor {
                     .children(menu)
                     .children(issue)
                     // A right-click keeps the selection: only the left button moves the caret.
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, _, cx| {
                         let menu = menu
                             .action_context(focus.clone())
                             .menu_with_disabled("Cut", Box::new(Cut), !has_selection)
                             .menu_with_disabled("Copy", Box::new(Copy), !has_selection)
                             .menu("Paste", Box::new(Paste))
                             .separator()
-                            .menu("Fix q2 Marks", Box::new(FixAll));
-                        let menu = if actions.is_empty() {
+                            .menu("Apply q2 reformat", Box::new(FixAll));
+                        let text = editor.upgrade().map(|e| e.read(cx).text().to_owned());
+                        let shown: Vec<_> = actions
+                            .iter()
+                            .filter_map(|(label, action, when)| {
+                                let disabled =
+                                    when.disabled(text.as_deref().unwrap_or(""), has_selection)?;
+                                Some((label.clone(), action.boxed_clone(), disabled))
+                            })
+                            .collect();
+                        let menu = if shown.is_empty() {
                             menu
                         } else {
                             menu.separator()
                         };
-                        actions.iter().fold(menu, |menu, (label, action)| {
-                            menu.menu_with_disabled(
-                                label.clone(),
-                                action.boxed_clone(),
-                                !has_selection,
-                            )
-                        })
+                        shown
+                            .into_iter()
+                            .fold(menu, |menu, (label, action, disabled)| {
+                                menu.menu_with_disabled(label, action, disabled)
+                            })
                     }),
             )
+    }
+}
+
+/// An owner's command in the right-click menu: its label, its action, and when it shows.
+pub type MenuAction = (SharedString, Box<dyn Action>, MenuWhen);
+
+/// When an owner's command shows in the right-click menu.
+#[derive(Clone, Copy)]
+pub enum MenuWhen {
+    /// Always shown; enabled only with a selection.
+    Selection,
+    /// Shown, and enabled, only when this holds for the note's text.
+    Text(fn(&str) -> bool),
+}
+
+impl MenuWhen {
+    /// `None` to leave the command out, else whether it is disabled.
+    fn disabled(self, text: &str, has_selection: bool) -> Option<bool> {
+        match self {
+            MenuWhen::Selection => Some(!has_selection),
+            MenuWhen::Text(holds) => holds(text).then_some(false),
+        }
     }
 }
 
